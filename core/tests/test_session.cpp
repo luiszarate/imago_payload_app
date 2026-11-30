@@ -1422,8 +1422,13 @@ TEST_CASE("session: a view-only session watches and never commands") {
 
     const auto received = f.simulator.received();
     for (const auto& c : received.commands) {
-        // Only reads and stream requests, as any session sends them.
-        CHECK((c.command == MAV_CMD_SET_MESSAGE_INTERVAL || c.command == MAV_CMD_REQUEST_MESSAGE));
+        // Only the requests any session sends on its own: message rates and reads (capture and
+        // storage status come every second, so a slow run, ASan in CI, sees them too).
+        INFO("command ", c.command);
+        CHECK((c.command == MAV_CMD_SET_MESSAGE_INTERVAL || c.command == MAV_CMD_REQUEST_MESSAGE ||
+               c.command == MAV_CMD_REQUEST_CAMERA_CAPTURE_STATUS ||
+               c.command == MAV_CMD_REQUEST_STORAGE_INFORMATION ||
+               c.command == MAV_CMD_REQUEST_VIDEO_STREAM_INFORMATION));
     }
     CHECK(received.params.empty());
     CHECK(received.gimbal.empty());
