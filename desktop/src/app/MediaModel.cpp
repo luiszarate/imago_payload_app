@@ -926,8 +926,11 @@ void MediaModel::setNotice(const QString& notice) {
 
 // MARK: Deletes
 
+// The window says so before it asks (MediaWindow.askDelete); the core would refuse anyway.
+bool MediaModel::refusesDelete() const { return session_ != nullptr && session_->profile().viewOnly; }
+
 void MediaModel::deleteSelection() {
-    if (session_ == nullptr) {
+    if (session_ == nullptr || refusesDelete()) {
         return;
     }
     setNotice({});
@@ -944,7 +947,7 @@ void MediaModel::deleteSelection() {
 
 void MediaModel::deletePreviewed() {
     const Media::File* shot = fileNamed(previewName_);
-    if (session_ == nullptr || shot == nullptr) {
+    if (session_ == nullptr || shot == nullptr || refusesDelete()) {
         return;
     }
     setNotice({});

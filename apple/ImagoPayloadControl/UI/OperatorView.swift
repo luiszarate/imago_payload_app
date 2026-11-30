@@ -25,8 +25,10 @@ struct OperatorView: View {
     /// The attitude indicator's, the thermal bar's and the tablet map's baseline.
     private var bottomMargin: CGFloat { compact ? 6 : 12 }
     /// The thermal bar spans the space between the rails at the bottom.
+    /// A view-only profile has no rails: their last widths no longer count.
     private var thermalInsets: (leading: CGFloat, trailing: CGFloat) {
-        (margin + cameraRailWidth + 10, margin + gimbalRailWidth + 10)
+        model.viewOnly ? (margin, margin)
+            : (margin + cameraRailWidth + 10, margin + gimbalRailWidth + 10)
     }
 
     var body: some View {
@@ -58,7 +60,8 @@ struct OperatorView: View {
             .padding(.horizontal, compact ? 12 : 16)
             .padding(.top, compact ? 6 : 10)
 
-            if model.isConnected {
+            // A view-only profile shows no controls: the picture and its instruments only.
+            if model.isConnected && !model.viewOnly {
                 HStack(alignment: .center) {
                     CameraRail(compact: compact)
                         .background(WidthReader(width: $cameraRailWidth))
@@ -79,6 +82,7 @@ struct OperatorView: View {
                     VStack {
                         Spacer()
                         ThermalBar(compact: compact)
+                            .disabled(model.viewOnly) // read: palette, scale, zoom and ISO
                     }
                     .padding(.leading, insets.leading)
                     .padding(.trailing, insets.trailing)
@@ -173,7 +177,7 @@ extension OperatorView {
     /// instead: a little smaller on a tablet, only shifted on a phone, whose picture is narrower
     /// than the screen anyway. The thumbs keep their place at the sides.
     private var videoInset: CGFloat {
-        guard model.isConnected, model.videoClearOfCameraRail, cameraRailEdge > 0 else { return 0 }
+        guard model.isConnected, !model.viewOnly, model.videoClearOfCameraRail, cameraRailEdge > 0 else { return 0 }
         return cameraRailEdge + 8
     }
 

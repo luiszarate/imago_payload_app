@@ -103,10 +103,19 @@ fun SettingsScreen(onDone: () -> Unit) {
                 if (page == SettingsPage.CAMERA) {
                     displaySection()
                     markedPointsSection { showMarkedPoints = true }
-                    if (model.isConnected) payloadServiceSection()
+                    if (model.isConnected && !model.viewOnly) payloadServiceSection()
                 }
                 if (page == SettingsPage.THERMAL) logSection()
-                if (model.isConnected) {
+                if (model.isConnected && model.viewOnly) {
+                    // The core refuses every change; this device's joystick speeds stay below.
+                    formSection("viewOnly") {
+                        FormRow {
+                            Text("View only: this profile shows the payload and changes nothing on it. " +
+                                     "Turn View only off in its connection profile to set the payload from here.",
+                                 style = AppFont.body(14, 500, Theme.textSecondary))
+                        }
+                    }
+                } else if (model.isConnected) {
                     for (section in page.sections) payloadSection(section)
                     if (page == SettingsPage.THERMAL) {
                         webIsothermSection()

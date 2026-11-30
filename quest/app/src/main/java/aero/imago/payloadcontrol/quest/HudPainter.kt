@@ -112,6 +112,8 @@ internal class HudPainter(
     internal val controlsButton = RectF()
     internal val vrButton = RectF()
     internal val lrfChip = RectF()
+    /** The top bar's VIEW ONLY chip, empty unless a view-only profile is connected. */
+    internal val viewOnlyChip = RectF()
     /** The gimbal rail's AI button; the thermal bar's ISO switch and the button that opens the
      *  Isotherm sheet; that sheet's and the VR sheet's rows. */
     internal val aiButton = RectF()
@@ -128,6 +130,7 @@ internal class HudPainter(
     internal val bitrateButtons = ArrayList<RectF>()
     internal val resolutionButtons = ArrayList<RectF>()
     private var grabbing = 0 // 1 moving the screen, 2 resizing it, with the trigger held
+    private var viewOnly = false // this frame: the connected profile only watches
     private var darkWarned = false // the notice about head tracking in the dark was given
     private var dimLevel = 0.35f // what "dimmed" means, kept while the room is clear or dark
 
@@ -432,6 +435,11 @@ internal class HudPainter(
         val connected = on(Hud.CONNECTED)
         val link = on(Hud.LINK_UP)
         val now = SystemClock.elapsedRealtime()
+        // A view-only profile (a second seat beside the operator's): the picture and its
+        // instruments, no control of the payload. The sheets that only set the payload close.
+        viewOnly = connected && on(Hud.VIEW_ONLY)
+        if (viewOnly && (sheet == Sheet.PAYLOAD || sheet == Sheet.ISOTHERM)) sheet = Sheet.NONE
+        if (viewOnly && heldZoom != 0) heldZoom = 0
 
         // The clear view (menu button, or its pill): the picture with its warnings and the
         // attitude dial; nothing else. Whatever was held is let go.
@@ -467,10 +475,15 @@ internal class HudPainter(
         if (onRail || railsSeenMs == 0L) railsSeenMs = now
         val railsTarget = if (now - railsSeenMs < RAILS_STAY_MS) 1f else RAILS_RESTING_ALPHA
         railsAlpha = ease(railsAlpha, railsTarget, if (railsTarget > railsAlpha) 0.15f else 0.8f)
-        val layer = if (railsAlpha < 0.995f) c.saveLayerAlpha(0f, video.top - 4f, width, video.bottom + 4f, (railsAlpha * 255).toInt()) else -1
-        drawCameraRail(c, link)
-        drawGimbalRail(c, link)
-        if (layer >= 0) c.restoreToCount(layer)
+        if (viewOnly) {
+            // Both rails only command the payload (as on the tablets, which show no controls).
+            aiButton.setEmpty()
+        } else {
+            val layer = if (railsAlpha < 0.995f) c.saveLayerAlpha(0f, video.top - 4f, width, video.bottom + 4f, (railsAlpha * 255).toInt()) else -1
+            drawCameraRail(c, link)
+            drawGimbalRail(c, link)
+            if (layer >= 0) c.restoreToCount(layer)
+        }
 
         drawBottomBar(c, link)
         drawAttitude(c)
@@ -509,7 +522,7 @@ internal class HudPainter(
 
         // A press nothing took: on the picture it tracks the object there, like a tap.
         val pressed = click
-        if (pressed != null && !open && link && video.contains(pressed[0], pressed[1])) {
+        if (pressed != null && !open && link && !viewOnly && video.contains(pressed[0], pressed[1])) {
             send(Cmd.TRACK_AT, (pressed[0] - video.left) / video.width(), (pressed[1] - video.top) / video.height())
         }
         click = null
@@ -863,9 +876,13 @@ internal class HudPainter(
         controlsButton.set(namedPillRect(right, mid, "Controls"))
         if (namedPill(c, controlsButton, "tune", "Controls", sheet == Sheet.CONTROLS)) toggle(Sheet.CONTROLS)
         right = controlsButton.left - 10f
-        cameraButton.set(namedPillRect(right, mid, "Payload"))
-        if (namedPill(c, cameraButton, "photo_camera", "Payload", sheet == Sheet.PAYLOAD)) toggle(Sheet.PAYLOAD)
-        right = cameraButton.left - 10f
+        if (viewOnly) {
+            cameraButton.setEmpty() // its sheet only sets the payload
+        } else {
+            cameraButton.set(namedPillRect(right, mid, "Payload"))
+            if (namedPill(c, cameraButton, "photo_camera", "Payload", sheet == Sheet.PAYLOAD)) toggle(Sheet.PAYLOAD)
+            right = cameraButton.left - 10f
+        }
         vrButton.set(namedPillRect(right, mid, "VR"))
         if (namedPill(c, vrButton, "view_in_ar", "VR", sheet == Sheet.VR)) toggle(Sheet.VR)
 
@@ -875,12 +892,20 @@ internal class HudPainter(
         val limit = vrButton.left - 12f
         var x = logButton.right + 14f
         fun fits(value: String, lead: Boolean) = x + chipWidth(value, lead) <= limit
+        // First, so it is never the chip left out: why there are no controls.
+        viewOnlyChip.setEmpty()
+        if (viewOnly && fits(VIEW_ONLY_CHIP, true)) {
+            val left = x
+            x = chip(c, x, mid, VIEW_ONLY_CHIP, "visibility", TEXT)
+            viewOnlyChip.set(left, mid - 22f, x - 10f, mid + 22f)
+        }
         if (on(Hud.RECORDING)) {
             val secs = (s[Hud.RECORDING_TIME_MS] / 1000f).toInt()
             val rec = String.format(Locale.US, "REC %02d:%02d", secs / 60, secs % 60)
             if (fits(rec, true)) x = chip(c, x, mid, rec, color = TEXT, dot = DANGER)
         }
-        if (s[Hud.GIMBAL_CONTROL].toInt() == 2 && fits("OTHER IN CONTROL", true)) {
+        // A view-only seat never holds the gimbal manager: someone else in control is the norm.
+        if (!viewOnly && s[Hud.GIMBAL_CONTROL].toInt() == 2 && fits("OTHER IN CONTROL", true)) {
             x = chip(c, x, mid, "OTHER IN CONTROL", "control_camera", WARNING)
         }
         radioChipText()?.let { (value, iconName, color) -> if (fits(value, true)) x = chip(c, x, mid, value, iconName, color) }
@@ -895,7 +920,7 @@ internal class HudPainter(
                 val left = x
                 x = chip(c, x, mid, lrf, "gps_fixed", if (on(Hud.LRF_VALID)) TEXT_DIM else TEXT_OFF)
                 lrfChip.set(left, mid - 22f, x - 10f, mid + 22f)
-                if (pressed(lrfChip, true)) sheet = Sheet.PAYLOAD
+                if (pressed(lrfChip, !viewOnly)) sheet = Sheet.PAYLOAD
             }
         }
         if (on(Hud.STORAGE_VALID)) {
@@ -1298,7 +1323,9 @@ internal class HudPainter(
                 if (s[Hud.HEAD_SCALE] < 0.995f) String.format(Locale.US, " · ×%.2f", s[Hud.HEAD_SCALE]) else "")
             else -> "Head tracking · waiting for the gimbal"
         }
-        var x = chip(c, video.left, mid1, head, "view_in_ar", if (fault != 0) DANGER else if (s[Hud.HEAD_MODE] >= 0.5f) MAGENTA else TEXT_DIM)
+        // A view-only seat has no head tracking to report.
+        var x = if (viewOnly) video.left
+                else chip(c, video.left, mid1, head, "view_in_ar", if (fault != 0) DANGER else if (s[Hud.HEAD_MODE] >= 0.5f) MAGENTA else TEXT_DIM)
         val detections = s[Hud.DETECTION_COUNT].toInt()
         if (detections > 0) x = chip(c, x, mid1, "$detections", "auto_awesome", OK)
         // Following the head with nothing of the room in view is the hardest on the stomach.
@@ -1314,7 +1341,9 @@ internal class HudPainter(
         val view = s[Hud.VIEW_SOURCE].toInt()
         val rowTop = video.bottom + 62f
         val rowBottom = height - 6f
-        if (link && (view == 2 || view == 3 || view == 0) && rowBottom - rowTop > 30f) {
+        if (link && viewOnly && (view == 2 || view == 3 || view == 0) && rowBottom - rowTop > 30f) {
+            drawThermalState(c, RectF(video.left, rowTop, video.left + 600f, rowBottom))
+        } else if (link && (view == 2 || view == 3 || view == 0) && rowBottom - rowTop > 30f) {
             val palette = s[Hud.IR_PALETTE].toInt()
             val type = s[Hud.IR_CAMERA_TYPE].toInt()
             // Palette, IR zoom and the isotherm: what the thermal picture needs in flight. No
@@ -1363,8 +1392,38 @@ internal class HudPainter(
             isoMoreButton.setEmpty()
             body.textSize = 18f
             body.color = TEXT_OFF
-            c.drawText(LEGEND, video.left, height - 16f, body)
+            c.drawText(if (viewOnly) VIEW_ONLY_LEGEND else LEGEND, video.left, height - 16f, body)
         }
+    }
+
+    /**
+     * The thermal bar of a view-only seat: what the IR picture is set to (palette, IR zoom,
+     * the isotherm), with nothing to press, as the tablets grey their bar.
+     */
+    private fun drawThermalState(c: Canvas, bar: RectF) {
+        isoButton.setEmpty()
+        isoMoreButton.setEmpty()
+        panel(c, bar, 18f)
+        val mid = bar.centerY()
+        val palette = s[Hud.IR_PALETTE].toInt()
+        icon.color = TEXT_DIM
+        icon.textSize = 28f
+        c.drawText("palette", bar.left + 30f, mid + 14f, icon)
+        text.textAlign = Paint.Align.CENTER
+        text.textSize = 22f
+        text.color = TEXT
+        c.drawText(if (palette >= 0) backend.paletteName(s[Hud.IR_CAMERA_TYPE].toInt(), palette) else "—", bar.left + 180f, mid + 8f, text)
+        val irLevel = Math.round(s[Hud.IR_ZOOM]) // NaN-safe: 0, unknown
+        c.drawText(if (irLevel >= 1) "IR $irLevel×" else "IR —", bar.left + 360f, mid + 8f, text)
+        val isoValid = on(Hud.ISO_VALID)
+        val isoOn = isoValid && on(Hud.ISO_ON)
+        text.color = if (isoOn) MAGENTA else if (isoValid) TEXT_DIM else TEXT_OFF
+        c.drawText(when {
+            isoOn -> "ISO ${s[Hud.ISO_THRESHOLD_C].toInt()} °C"
+            isoValid -> "ISO off"
+            else -> "ISO —"
+        }, bar.left + 510f, mid + 8f, text)
+        text.textAlign = Paint.Align.LEFT
     }
 
     /**
@@ -1989,6 +2048,9 @@ internal class HudPainter(
             0.06f to -0.6f, 0.4f to -0.76f, 0.4f to -0.86f, 0.05f to -0.84f, 0f to -0.92f,
         )
         const val LEGEND = "Trigger: press a button, or track on the picture  ·  sticks: gimbal / zoom  ·  A head  ·  B stop track  ·  grip point  ·  X photo  ·  Y record"
+        /** A view-only seat: what still works, and why the rest does not. */
+        const val VIEW_ONLY_LEGEND = "View only: nothing is sent to the payload  ·  menu: clear view  ·  right stick click: screen in front"
+        const val VIEW_ONLY_CHIP = "VIEW ONLY"
 
         // The apps' palette (Theme.kt on Android).
         val SURFACE = Color.rgb(0x0A, 0x0B, 0x10)

@@ -653,6 +653,9 @@ final class AppModel {
 
     var usesGimbalManager: Bool { connectedProfile?.gimbalProtocol == .manager }
 
+    /// A view-only profile: the core refuses every command, and the controls are not shown.
+    var viewOnly: Bool { connectedProfile?.viewOnly == true }
+
     /// Minimum time between automatic takes, so a manager that refuses is not flooded.
     private static let gimbalRetakeInterval: TimeInterval = 5
 
@@ -663,7 +666,7 @@ final class AppModel {
     /// rule never took it back, so CENTER and the joystick did nothing for the rest of the
     /// flight. A GCS that took over is left alone.
     private func keepGimbalControl() {
-        guard usesGimbalManager, gimbal.control != .unknown else { return }
+        guard usesGimbalManager, !viewOnly, gimbal.control != .unknown else { return }
         let first = !gimbalControlSettled
         gimbalControlSettled = true
         switch gimbal.control {
@@ -721,12 +724,14 @@ final class AppModel {
     }
 
     func zoom(_ direction: Int32) {
+        guard !viewOnly else { return }
         noteZoom(direction, requestID: session?.zoom(direction))
     }
 
     /// A zoom command went out (button, pinch or gamepad): the slider drops its target and a
     /// failed command gets its label.
     private func noteZoom(_ direction: Int32, requestID: UInt32?) {
+        guard !viewOnly else { return }
         zoomDirection = direction
         if direction != 0 {
             register(requestID, "Zoom")
@@ -754,6 +759,7 @@ final class AppModel {
 
     /// Tap on the video at a normalized point.
     func videoTapped(at point: CGPoint) {
+        guard !viewOnly else { return }
         Haptics.tap()
         if pointMode {
             register(session?.pointGimbal(at: point), "Point gimbal")
@@ -781,6 +787,7 @@ final class AppModel {
     // MARK: Gamepad
 
     private func handleGamepadAction(_ action: GamepadAction) {
+        guard !viewOnly else { return }
         switch action {
         case .shutter: shutter()
         case .record: toggleRecording()

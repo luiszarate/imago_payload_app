@@ -337,6 +337,8 @@ class MediaModel : public QObject {
     void showPreview(const QString& name, bool eo);
     void startPreviewDownload();
     void setNotice(const QString& notice);
+    /// A view-only profile deletes nothing on the payload.
+    bool refusesDelete() const;
     void reset();
 
     QSettings& settings_;

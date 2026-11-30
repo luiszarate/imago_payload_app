@@ -97,7 +97,8 @@ JNI(void, decoderCounters)(JNIEnv* env, jclass, jlong handle, jintArray out) {
 JNI(jlong, sessionCreate)(JNIEnv* env, jclass, jstring payloadIp, jint payloadPort,
                           jint localPort, jstring rtspUrl, jint transport, jint gimbalProtocol,
                           jboolean keepWifiAwake, jint maxLagMs, jint smoothingMs, jstring webHost,
-                          jint telemetryPort, jlong decoderHandle, jobject listener) {
+                          jint telemetryPort, jboolean viewOnly, jlong decoderHandle,
+                          jobject listener) {
     const std::string ip = imago::android::toStdString(env, payloadIp);
     const std::string url = imago::android::toStdString(env, rtspUrl);
     const std::string web = imago::android::toStdString(env, webHost);
@@ -114,6 +115,7 @@ JNI(jlong, sessionCreate)(JNIEnv* env, jclass, jstring payloadIp, jint payloadPo
     config.nal_format = IMAGO_NAL_ANNEXB;
     config.gimbal_protocol = static_cast<imago_gimbal_protocol>(gimbalProtocol);
     config.wifi_keep_awake = keepWifiAwake;
+    config.view_only = viewOnly;
     config.video_smoothing_ms = static_cast<uint32_t>(smoothingMs);
     config.web_host = web.empty() ? nullptr : web.c_str();
     config.telemetry_port = static_cast<uint16_t>(telemetryPort);

@@ -26,7 +26,13 @@ struct ConnectionProfile {
     /// Empty = use the URL the payload announces over MAVLink.
     QString videoURL;
     VideoTransport videoTransport = VideoTransport::Auto;
-    GimbalProtocol gimbalProtocol = GimbalProtocol::Attitude;
+    /// Through the autopilot's gimbal manager unless the profile says otherwise: the setup flown
+    /// with PX4 behind a Herelink (operator, 2026-11-30). Profiles saved with the old default,
+    /// direct, move to it once (ProfileStore::load).
+    GimbalProtocol gimbalProtocol = GimbalProtocol::Manager;
+    /// A second screen that only watches: video, HUD, tracking and detections, but the core sends
+    /// no command (imago_config.view_only) and the controls are not shown.
+    bool viewOnly = false;
     /// Sends RC_MODE = standard when the link comes up. Off until confirmed on the firmware.
     bool setStandardRCMode = false;
     /// Restart the video when it stays this far behind live (a queue upstream). 0 = never.
@@ -76,7 +82,8 @@ struct ConnectionProfile {
     /// Orus L on a direct Ethernet link, video announced by the payload.
     static ConnectionProfile direct();
     /// tools/orus-sim on this computer. The local port differs from the simulator's 14566
-    /// because both run on the same machine.
+    /// because both run on the same machine. Direct gimbal commands: orus-sim has a gimbal
+    /// manager only with --autopilot.
     static ConnectionProfile simulator();
 
     static bool isIPv4(const QString& text);
@@ -87,7 +94,9 @@ class ProfileStore {
   public:
     explicit ProfileStore(QSettings& settings) : settings_(settings) {}
 
-    QList<ConnectionProfile> load() const;
+    /// The saved profiles, or the built-in ones. The first load after 2026-11-30 moves saved
+    /// profiles off the old default, direct gimbal commands, and saves them.
+    QList<ConnectionProfile> load();
     void save(const QList<ConnectionProfile>& profiles);
 
     QString selectedId() const;

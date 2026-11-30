@@ -19,8 +19,9 @@ data class GimbalInputShaper(
     val maxPitchDps: Float = 60f,
     /** Ignore deflections below this, so a resting thumb does not drift the gimbal. */
     val deadzone: Float = 0.08f,
-    /** 0 = linear, 1 = fully cubic. Higher values give finer control near the centre. */
-    val expo: Float = 0.55f,
+    /** 0 = linear, 1 = fully cubic. Higher values give finer control near the centre.
+        0.2: mostly linear, a little finer near the centre (operator, 2026-11-30; it was 0.55). */
+    val expo: Float = 0.2f,
     /** Rate of a D-pad or button: always fully "pressed", so it gets its own, usually lower, speed. */
     val digitalYawDps: Float = 20f,
     val digitalPitchDps: Float = 20f,
@@ -75,9 +76,26 @@ data class GimbalInputShaper(
         /** The slowest rate the Orus L obeys (2026-11-09); fine aim takes over under it. */
         const val FINE_AIM_FLOOR_DPS = 2f
         private const val KEY = "controls.gimbalShaper"
+        /** Set once a stored curve still at the old default (0.55) moved to the new one. */
+        private const val CURVE_DEFAULT_KEY = "controls.gimbalShaper.curveDefault"
+        private const val OLD_DEFAULT_EXPO = 0.55f
 
-        fun load(prefs: SharedPreferences): GimbalInputShaper =
-            prefs.getString(KEY, null)?.let { runCatching { AppJson.decodeFromString<GimbalInputShaper>(it) }.getOrNull() }
-                ?: GimbalInputShaper()
+        fun load(prefs: SharedPreferences): GimbalInputShaper {
+            val stored = prefs.getString(KEY, null)
+                ?.let { runCatching { AppJson.decodeFromString<GimbalInputShaper>(it) }.getOrNull() }
+                // Nothing saved: the new default from the start, and a curve chosen later stays.
+                ?: return GimbalInputShaper().also { prefs.edit { putBoolean(CURVE_DEFAULT_KEY, true) } }
+            if (prefs.getBoolean(CURVE_DEFAULT_KEY, false)) return stored
+            val moved = withNewDefaultCurve(stored)
+            if (moved != stored) moved.save(prefs)
+            prefs.edit { putBoolean(CURVE_DEFAULT_KEY, true) }
+            return moved
+        }
+
+        /** Saved when another setting changed, with the curve left at the old default: it takes
+            the new one (once, load). A curve the operator chose stays. */
+        fun withNewDefaultCurve(shaper: GimbalInputShaper): GimbalInputShaper =
+            if (abs(shaper.expo - OLD_DEFAULT_EXPO) < 0.001f) shaper.copy(expo = GimbalInputShaper().expo)
+            else shaper
     }
 }

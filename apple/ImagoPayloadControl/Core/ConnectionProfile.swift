@@ -52,7 +52,13 @@ struct ConnectionProfile: Codable, Identifiable, Hashable {
     /// Empty = use the URL the payload announces over MAVLink.
     var videoURL: String
     var videoTransport: VideoTransport = .auto
-    var gimbalProtocol: GimbalProtocol = .attitude
+    /// Through the autopilot's gimbal manager unless the profile says otherwise: the setup
+    /// flown with PX4 behind a Herelink (operator, 2026-11-30). Profiles saved with the old
+    /// default, direct, move to it once (ProfileStore.load).
+    var gimbalProtocol: GimbalProtocol = .manager
+    /// A second screen that only watches: video, HUD, tracking and detections, but the core
+    /// sends no command (imago_config.view_only) and the controls are not shown.
+    var viewOnly: Bool = false
     /// Sends RC_MODE = standard when the link comes up (the Gremsy SDK does this before
     /// rate control). Off until confirmed on the user's firmware.
     var setStandardRCMode: Bool = false
@@ -77,7 +83,7 @@ struct ConnectionProfile: Codable, Identifiable, Hashable {
 
     init(name: String, mavlinkMode: MavlinkMode = .direct, payloadIP: String,
          mavlinkPort: UInt16 = 14566, localPort: UInt16 = 0, videoURL: String,
-         videoTransport: VideoTransport = .auto, gimbalProtocol: GimbalProtocol = .attitude,
+         videoTransport: VideoTransport = .auto, gimbalProtocol: GimbalProtocol = .manager,
          setStandardRCMode: Bool = false) {
         self.name = name
         self.mavlinkMode = mavlinkMode
@@ -102,7 +108,8 @@ struct ConnectionProfile: Codable, Identifiable, Hashable {
         localPort = try c.decodeIfPresent(UInt16.self, forKey: .localPort) ?? 0
         videoURL = try c.decodeIfPresent(String.self, forKey: .videoURL) ?? ""
         videoTransport = try c.decodeIfPresent(VideoTransport.self, forKey: .videoTransport) ?? .auto
-        gimbalProtocol = try c.decodeIfPresent(GimbalProtocol.self, forKey: .gimbalProtocol) ?? .attitude
+        gimbalProtocol = try c.decodeIfPresent(GimbalProtocol.self, forKey: .gimbalProtocol) ?? .manager
+        viewOnly = try c.decodeIfPresent(Bool.self, forKey: .viewOnly) ?? false
         setStandardRCMode = try c.decodeIfPresent(Bool.self, forKey: .setStandardRCMode) ?? false
         maxVideoLagMs = try c.decodeIfPresent(Int.self, forKey: .maxVideoLagMs) ?? 500
         keepWifiAwake = try c.decodeIfPresent(Bool.self, forKey: .keepWifiAwake) ?? false
@@ -128,7 +135,8 @@ struct ConnectionProfile: Codable, Identifiable, Hashable {
         name: "orus-sim on this Mac",
         payloadIP: "127.0.0.1",
         localPort: 14567,
-        videoURL: "")
+        videoURL: "",
+        gimbalProtocol: .attitude) // orus-sim has a gimbal manager only with --autopilot
 
     /// Problem with the profile, or nil if it can be used.
     var validationError: String? {
@@ -162,6 +170,8 @@ struct ConnectionProfile: Codable, Identifiable, Hashable {
 struct ProfileStore {
     private static let profilesKey = "connectionProfiles.v1"
     private static let selectedKey = "connectionProfiles.selected"
+    /// Set once the saved profiles moved from direct gimbal commands to the gimbal manager.
+    private static let managerDefaultKey = "connectionProfiles.gimbalManagerDefault"
     private let defaults: UserDefaults
 
     init(defaults: UserDefaults = .standard) {
@@ -173,9 +183,25 @@ struct ProfileStore {
               let profiles = try? JSONDecoder().decode([ConnectionProfile].self, from: data),
               !profiles.isEmpty
         else {
+            // Nothing saved yet: these defaults are already the new ones, and a "direct" chosen
+            // from here on must not be moved on a later launch.
+            defaults.set(true, forKey: Self.managerDefaultKey)
             return [.herelink, .direct, .simulator]
         }
-        return profiles
+        guard !defaults.bool(forKey: Self.managerDefaultKey) else { return profiles }
+        // Direct was the default until 2026-11-30, so a saved "direct" was almost never chosen:
+        // once, it becomes the gimbal manager; one chosen afterwards stays. A simulator on this
+        // device (loopback) keeps direct.
+        let moved = profiles.map { profile in
+            var profile = profile
+            if profile.gimbalProtocol == .attitude && profile.payloadIP != "127.0.0.1" {
+                profile.gimbalProtocol = .manager
+            }
+            return profile
+        }
+        save(moved)
+        defaults.set(true, forKey: Self.managerDefaultKey)
+        return moved
     }
 
     func save(_ profiles: [ConnectionProfile]) {

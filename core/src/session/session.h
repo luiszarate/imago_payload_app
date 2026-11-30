@@ -35,6 +35,8 @@ class Session {
     int start();
     void stop();
     void getState(imago_state& out);
+    /// Watches only: the C API refuses every command (imago_config.view_only).
+    bool viewOnly() const noexcept { return config_.view_only; }
 
     int startVideo(const char* url);
     void stopVideo();

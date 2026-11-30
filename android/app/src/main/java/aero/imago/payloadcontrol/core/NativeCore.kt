@@ -24,7 +24,7 @@ internal object NativeCore {
     @JvmStatic external fun sessionCreate(
         payloadIp: String?, payloadPort: Int, localPort: Int, rtspUrl: String?, transport: Int,
         gimbalProtocol: Int, keepWifiAwake: Boolean, maxLagMs: Int, smoothingMs: Int, webHost: String?,
-        telemetryPort: Int, decoder: Long, listener: PayloadSession.Listener,
+        telemetryPort: Int, viewOnly: Boolean, decoder: Long, listener: PayloadSession.Listener,
     ): Long
     @JvmStatic external fun sessionStart(handle: Long): Int
     @JvmStatic external fun sessionStop(handle: Long)

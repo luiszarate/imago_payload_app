@@ -272,7 +272,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
             videoWidth = width
             videoHeight = height
         }
-        gamepad.onGimbalRate = { pitch, yaw -> session?.setGimbalRate(pitch, yaw) }
+        gamepad.onGimbalRate = { pitch, yaw -> if (!viewOnly) session?.setGimbalRate(pitch, yaw) }
         gamepad.onZoom = { direction -> zoom(direction) }
         gamepad.onAction = ::handleGamepadAction
         gamepad.onLearned = ::gamepadLearned
@@ -648,6 +648,9 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     val usesGimbalManager: Boolean
         get() = connectedProfile?.gimbalProtocol == ConnectionProfile.GimbalProtocol.MANAGER
 
+    /** A view-only profile: the core refuses every command, and the controls are not shown. */
+    val viewOnly: Boolean get() = connectedProfile?.viewOnly == true
+
     /**
      * As soon as the gimbal manager answers: take control, unless a ground station holds it
      * (then the rail button decides). Afterwards, take it back whenever nobody holds it and the
@@ -657,7 +660,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
      * A GCS that took over is left alone.
      */
     private fun keepGimbalControl() {
-        if (!usesGimbalManager || gimbal.control == GimbalControl.Unknown) return
+        if (!usesGimbalManager || viewOnly || gimbal.control == GimbalControl.Unknown) return
         val first = !gimbalControlSettled
         gimbalControlSettled = true
         when (val control = gimbal.control) {
@@ -709,6 +712,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun zoom(direction: Int) {
+        if (viewOnly) return
         zoomDirection = direction
         val id = session?.zoom(direction)
         if (direction != 0) register(id, "Zoom")
@@ -716,6 +720,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
 
     /** Exact level from the zoom slider, on every change while it is dragged. The core paces it. */
     fun zoomTo(level: Float) {
+        if (viewOnly) return
         session?.zoomTarget(level)
     }
 
@@ -978,6 +983,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
 
     /** Tap on the video at a normalized point. */
     fun videoTapped(x: Float, y: Float) {
+        if (viewOnly) return
         haptics(Haptic.TAP)
         if (pointMode) {
             register(session?.pointGimbal(x, y), "Point gimbal")
@@ -1004,6 +1010,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     // MARK: Gamepad
 
     private fun handleGamepadAction(action: GamepadAction) {
+        if (viewOnly) return
         when (action) {
             GamepadAction.SHUTTER -> shutter()
             GamepadAction.RECORD -> toggleRecording()

@@ -83,6 +83,10 @@ its offline tile store. Their differences are in section 2.
 | Map: tile sources | a draft, applied with "Save"; https or http | a draft, "Apply" / "Cancel"; https only (the app allows no cleartext traffic) | a draft, "Save"; https or http |
 | Map: tiles kept | PNG or JPEG up to 2 MB | PNG or JPEG up to 2 MB | PNG, JPEG or WebP up to 2 MB |
 | Stream settings | always shown | shown only while connected | always shown; the section is titled "The Orus L's own stream" |
+| View only: what is left | rails hidden, the thermal bar greyed (disabled) | rails hidden, the thermal bar's controls disabled | rails hidden, the thermal bar disabled; mouse wheel and pinch on the video do nothing (the map keeps its wheel) |
+| View only: test hook | `-imagoViewOnly` (saved in the "Launch hook" profile) | — | `--view-only` (this run only, never saved) |
+| View only: media delete | refused with a notice in the main window | — (no Media) | refused with a notice in the Media window |
+| Gimbal manager default: simulator kept on direct | loopback 127.0.0.1 | 127.0.0.1 and 10.0.2.2 (the emulator's host) | 127.0.0.1 |
 | Web isotherm threshold | `Stepper` (Settings and the thermal bar's panel) | the thermal bar's repeat buttons (400 ms, then 120 ms speeding up to 40 ms) | `SpinBox` |
 | Media: where it opens | full screen cover, Done; Mac menu Payload → Media… (⇧⌘M) | — | own window (Ctrl+M), so the live video stays visible |
 | Media: selection | Select mode on touch; on iPad ⌘/⇧-tap; Mac click model, no Select button | — | click, Ctrl-click, Shift-click, arrows, Space |

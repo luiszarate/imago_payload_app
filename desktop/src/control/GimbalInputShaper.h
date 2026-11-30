@@ -13,7 +13,8 @@ struct GimbalInputShaper {
     /// Ignore deflections below this, so a resting thumb does not drift the gimbal.
     float deadzone = 0.08f;
     /// 0 = linear, 1 = fully cubic. Higher values give finer control near the centre.
-    float expo = 0.55f;
+    /// 0.2: mostly linear, a little finer near the centre (operator, 2026-11-30; it was 0.55).
+    float expo = 0.2f;
     /// Rate of a D-pad or button: always fully "pressed", so it gets its own, usually lower, speed.
     float digitalYawDps = 20.0f;
     float digitalPitchDps = 20.0f;
@@ -52,7 +53,9 @@ struct GimbalInputShaper {
     bool set(const QString& field, double value);
 
     void save(QSettings& settings) const;
-    static GimbalInputShaper load(const QSettings& settings);
+    /// The saved tuning. The first load after 2026-11-30 moves a curve still at the old default
+    /// (0.55) to the new one and saves it.
+    static GimbalInputShaper load(QSettings& settings);
 
     bool operator==(const GimbalInputShaper&) const = default;
 };

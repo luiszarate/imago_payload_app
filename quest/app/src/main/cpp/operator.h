@@ -27,13 +27,13 @@ struct Profile {
     int localPort = 0;
     std::string videoUrl;
     int transport = 0;
-    int gimbalProtocol = 0;
+    int gimbalProtocol = IMAGO_GIMBAL_PROTOCOL_MANAGER;
     int maxVideoLagMs = 500;
     int videoSmoothingMs = 0;
     int headMode = IMAGO_HEAD_TRACK_RATE;
     bool headOnAtStart = false;
     imago_head_track_config head{};
-    float maxYawDps = 60, maxPitchDps = 60, deadzone = 0.08f, expo = 0.55f;
+    float maxYawDps = 60, maxPitchDps = 60, deadzone = 0.08f, expo = 0.2f;
     float zoomCompensation = 0.5f, trimFactor = 0.25f;
     float panelDistance = 2.2f, panelWidth = 2.6f, panelPitchDown = 8;
     bool passthrough = true;
@@ -48,6 +48,10 @@ struct Profile {
     bool keepWifiAwake = true;
     bool recordLog = true;   // each session records its MAVLink to a .tlog from the start
     bool detailedLog = true; // every message and the app's measurements; false: the compact log
+    // A second seat that only watches: the core refuses every command (imago_config.view_only),
+    // the controllers command nothing, head tracking never starts and the gimbal manager is
+    // never taken.
+    bool viewOnly = false;
 };
 
 /// The controllers, once per headset frame. Clicks are levels; the operator finds the edges.
@@ -222,13 +226,14 @@ class Operator {
         bool logOn = false;
         float logSeconds = 0;
         bool logDetailed = true;
-        float ctlMaxSpeed = 60, ctlZoomComp = 0.5f, ctlExpo = 0.55f, ctlFineAim = 2;
+        float ctlMaxSpeed = 60, ctlZoomComp = 0.5f, ctlExpo = 0.2f, ctlFineAim = 2;
         bool aiOn = false;
         bool controllerLabels = true;
         int headMode = IMAGO_HEAD_TRACK_ANGLE;
         int maxVideoLagMs = 500;
         imago_web_ir_settings web{};
         int lrfMode = -1;
+        bool viewOnly = false;
         std::array<float, 3> streamKbps{};
         std::array<int, 3> streamLevel{-1, -1, -1};
     } extra_;

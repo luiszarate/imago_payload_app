@@ -10,6 +10,9 @@ namespace {
 
 const char* kProfilesKey = "connectionProfiles.v1";
 const char* kSelectedKey = "connectionProfiles.selected";
+/// Set once the saved profiles moved from direct gimbal commands to the gimbal manager.
+const char* kManagerDefaultKey = "connectionProfiles.gimbalManagerDefault";
+const char* kLoopback = "127.0.0.1";
 
 template <typename Enum>
 struct EnumName {
@@ -87,8 +90,9 @@ ConnectionProfile ConnectionProfile::direct() {
 
 ConnectionProfile ConnectionProfile::simulator() {
     ConnectionProfile p = make(QStringLiteral("orus-sim on this computer"));
-    p.payloadIP = QStringLiteral("127.0.0.1");
+    p.payloadIP = QLatin1String(kLoopback);
     p.localPort = 14567;
+    p.gimbalProtocol = GimbalProtocol::Attitude; // orus-sim has a gimbal manager only with --autopilot
     return p;
 }
 
@@ -172,6 +176,7 @@ QVariantMap ConnectionProfile::toVariant() const {
         {QStringLiteral("videoURL"), videoURL},
         {QStringLiteral("videoTransport"), nameOf(kTransports, videoTransport)},
         {QStringLiteral("gimbalProtocol"), nameOf(kGimbalProtocols, gimbalProtocol)},
+        {QStringLiteral("viewOnly"), viewOnly},
         {QStringLiteral("setStandardRCMode"), setStandardRCMode},
         {QStringLiteral("maxVideoLagMs"), maxVideoLagMs},
         {QStringLiteral("keepWifiAwake"), keepWifiAwake},
@@ -195,6 +200,7 @@ ConnectionProfile ConnectionProfile::fromVariant(const QVariantMap& map) {
     p.videoTransport = valueOf(kTransports, map.value(QStringLiteral("videoTransport")), p.videoTransport);
     p.gimbalProtocol =
         valueOf(kGimbalProtocols, map.value(QStringLiteral("gimbalProtocol")), p.gimbalProtocol);
+    p.viewOnly = map.value(QStringLiteral("viewOnly"), p.viewOnly).toBool();
     p.setStandardRCMode = map.value(QStringLiteral("setStandardRCMode"), p.setStandardRCMode).toBool();
     p.maxVideoLagMs = intOr(map.value(QStringLiteral("maxVideoLagMs")), p.maxVideoLagMs);
     // The first version stored "wifiKeepAwake", which stalled the Herelink: ignored on purpose.
@@ -217,7 +223,7 @@ QList<ConnectionProfile> ProfileStore::defaults() {
     return {ConnectionProfile::herelink(), ConnectionProfile::direct(), ConnectionProfile::simulator()};
 }
 
-QList<ConnectionProfile> ProfileStore::load() const {
+QList<ConnectionProfile> ProfileStore::load() {
     const QByteArray json = settings_.value(QLatin1String(kProfilesKey)).toByteArray();
     const QJsonDocument doc = QJsonDocument::fromJson(json);
     QList<ConnectionProfile> profiles;
@@ -226,7 +232,30 @@ QList<ConnectionProfile> ProfileStore::load() const {
             profiles.append(ConnectionProfile::fromJson(value.toObject()));
         }
     }
-    return profiles.isEmpty() ? defaults() : profiles;
+    if (profiles.isEmpty()) {
+        // Nothing saved, nothing to move: a profile set to direct after this first launch stays.
+        settings_.setValue(QLatin1String(kManagerDefaultKey), true);
+        return defaults();
+    }
+    if (settings_.value(QLatin1String(kManagerDefaultKey), false).toBool()) {
+        return profiles;
+    }
+    // Direct was the default until 2026-11-30, so a saved "direct" was almost never chosen: once,
+    // it becomes the gimbal manager; one chosen afterwards stays. A simulator on this computer
+    // (loopback) keeps direct.
+    QList<ConnectionProfile> moved;
+    moved.reserve(profiles.size());
+    for (const ConnectionProfile& profile : profiles) {
+        ConnectionProfile copy = profile;
+        if (copy.gimbalProtocol == ConnectionProfile::GimbalProtocol::Attitude &&
+            copy.payloadIP.trimmed() != QLatin1String(kLoopback)) {
+            copy.gimbalProtocol = ConnectionProfile::GimbalProtocol::Manager;
+        }
+        moved.append(copy);
+    }
+    save(moved);
+    settings_.setValue(QLatin1String(kManagerDefaultKey), true);
+    return moved;
 }
 
 void ProfileStore::save(const QList<ConnectionProfile>& profiles) {

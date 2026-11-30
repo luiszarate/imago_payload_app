@@ -82,6 +82,9 @@ void Operator::connect(size_t profileIndex) {
     config.gimbal_protocol = static_cast<imago_gimbal_protocol>(p.gimbalProtocol);
     config.video_smoothing_ms = static_cast<uint32_t>(std::max(0, p.videoSmoothingMs));
     config.wifi_keep_awake = p.keepWifiAwake;
+    // A second seat beside the operator's: the core refuses every command, so this headset
+    // can never take the gimbal from the operator (2026-11-30).
+    config.view_only = p.viewOnly;
     config.video_resync_on_lag = p.maxVideoLagMs > 0;
     if (p.maxVideoLagMs > 0) {
         config.video_max_lag_ms = static_cast<uint32_t>(p.maxVideoLagMs);
@@ -299,8 +302,8 @@ float Operator::shape(float value) const {
 }
 
 void Operator::setHeadTracking(bool on) {
-    if (session_ == nullptr) {
-        return;
+    if (session_ == nullptr || (on && profile().viewOnly)) {
+        return; // a view-only seat never moves the gimbal with the head
     }
     headOn_ = on;
     imago_head_track_set_mode(session_, on ? static_cast<imago_head_track_mode>(profile().headMode)
@@ -459,7 +462,9 @@ void Operator::run(int command, float a, float b, const imago_state& state, int6
     default:
         break;
     }
-    if (session_ == nullptr) {
+    // Everything below commands the payload: a view-only seat shows none of it, and sends
+    // none of it if a press slips through (the core would refuse it anyway).
+    if (session_ == nullptr || profile().viewOnly) {
         return;
     }
     switch (command) {
@@ -551,7 +556,6 @@ void Operator::run(int command, float a, float b, const imago_state& state, int6
         }
         break;
     }
-    case hud::kCmdStreamBitrate:
     case hud::kCmdIrZoom: {
         if (!(a >= 0.0f && a <= 7.0f)) {
             break;
@@ -559,6 +563,9 @@ void Operator::run(int command, float a, float b, const imago_state& state, int6
         label(imago_camera_set_param(session_, "C_T_ZOOM", static_cast<uint32_t>(std::lround(a))), "IR zoom");
         break;
     }
+    // The bitrate shares the resolution's checks. It sat above kCmdIrZoom when that came in
+    // (37cd4a2), so a bitrate press set the IR zoom instead (found 2026-11-30).
+    case hud::kCmdStreamBitrate:
     case hud::kCmdStreamResolution: {
         const int camera = static_cast<int>(a);
         if (camera != IMAGO_STREAM_CAMERA_EO && camera != IMAGO_STREAM_CAMERA_IR) {
@@ -664,7 +671,7 @@ void Operator::tick(const Input& in, const Pointer& pointer, int64_t nowNs) {
                 haptics_ |= kLeftHand | kRightHand;
             }
         }
-        if (linkUp_ && !headStarted_ && profile().headOnAtStart) {
+        if (linkUp_ && !headStarted_ && profile().headOnAtStart && !profile().viewOnly) {
             // On from the first link; the A button toggles it afterwards.
             headStarted_ = true;
             setHeadTracking(true);
@@ -740,11 +747,14 @@ void Operator::tick(const Input& in, const Pointer& pointer, int64_t nowNs) {
         extra_.maxVideoLagMs = profile().maxVideoLagMs;
         extra_.web = web;
         extra_.lrfMode = session_ != nullptr ? lrfMode_.load() : -1;
+        extra_.viewOnly = session_ != nullptr && profile().viewOnly;
         extra_.streamKbps = streamKbps_;
         extra_.streamLevel = streamLevel_;
     }
 
-    if (session_ != nullptr && in.focused) {
+    // The controllers command the payload, except in a view-only seat, where only the clear
+    // view and placing the screen (above) work.
+    if (session_ != nullptr && in.focused && !profile().viewOnly) {
         const Profile& p = profile();
         // Right stick: the gimbal joystick, or a trim while the head drives the gimbal.
         // With the payload's Auto Speed on the gimbal slows down with the zoom by itself, so
@@ -812,7 +822,7 @@ void Operator::tick(const Input& in, const Pointer& pointer, int64_t nowNs) {
             notice("Head recentred: looking at the nose");
             haptics_ |= kLeftHand;
         }
-    } else if (session_ != nullptr && last_.focused) {
+    } else if (session_ != nullptr && last_.focused && !in.focused) {
         // Focus lost (the system menu): never leave anything moving.
         grab_ = 0;
         imago_gimbal_set_rate(session_, 0, 0);
@@ -823,7 +833,8 @@ void Operator::tick(const Input& in, const Pointer& pointer, int64_t nowNs) {
 }
 
 void Operator::keepGimbalControl(const imago_state& state, int64_t nowNs) {
-    if (profile().gimbalProtocol != IMAGO_GIMBAL_PROTOCOL_MANAGER || !linkUp_) {
+    // A view-only seat never takes the gimbal manager: it would take it from the operator.
+    if (profile().gimbalProtocol != IMAGO_GIMBAL_PROTOCOL_MANAGER || !linkUp_ || profile().viewOnly) {
         return;
     }
     if (state.gimbal_control != IMAGO_GIMBAL_CONTROL_NOBODY &&
@@ -947,6 +958,7 @@ void Operator::hudSnapshot(float* out) const {
     out[hud::kIsoThresholdC] = static_cast<float>(x.web.isotherm_threshold_c);
     out[hud::kIsoRange] = static_cast<float>(x.web.measurement_range);
     out[hud::kWebFailed] = webFailed_ && !x.web.valid ? 1.0f : 0.0f;
+    out[hud::kViewOnly] = x.viewOnly ? 1.0f : 0.0f;
     out[hud::kIrZoom] = s.ir_zoom_level;
     out[hud::kLrfMode] = static_cast<float>(x.lrfMode);
     out[hud::kStreamKbpsEo] = x.streamKbps[IMAGO_STREAM_CAMERA_EO];

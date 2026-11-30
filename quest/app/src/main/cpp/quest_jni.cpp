@@ -99,6 +99,7 @@ Profile readProfile(JNIEnv* env, jobject obj) {
     p.controllerLabels = boolField(env, cls, obj, "controllerLabels");
     p.headClutch = boolField(env, cls, obj, "headClutch");
     p.vignette = boolField(env, cls, obj, "vignette");
+    p.viewOnly = boolField(env, cls, obj, "viewOnly");
     env->DeleteLocalRef(cls);
     return p;
 }

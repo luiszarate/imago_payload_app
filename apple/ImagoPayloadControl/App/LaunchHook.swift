@@ -9,6 +9,7 @@ import Foundation
 ///   -imagoRtsp <url>             video URL (default: the one the payload announces)
 ///   -imagoOpenMedia              open Media once connected
 ///   -imagoSelect <n>             then select the first n files of the latest flight
+///   -imagoViewOnly               the profile is view only (no controls, no commands)
 ///
 /// The web server is the core's default port 8000 (the profile has no setting for it).
 enum LaunchHook {
@@ -30,6 +31,7 @@ enum LaunchHook {
         profile.payloadIP = ip
         profile.localPort = 14567
         profile.videoURL = value("-imagoRtsp") ?? ""
+        profile.viewOnly = arguments.contains("-imagoViewOnly")
         model.saveProfile(profile)
         model.selectProfile(profile.id)
         model.connect()

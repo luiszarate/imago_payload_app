@@ -12,6 +12,9 @@ FormPage {
 
     property int page: 0
     readonly property bool payloadPage: page < 3
+    // Connected and allowed to set the payload: a view-only profile shows a note instead of the
+    // payload's sections (its own joystick speeds stay).
+    readonly property bool setsPayload: App.isConnected && !App.viewOnly
     signal done()
 
     title: "Settings"
@@ -19,7 +22,7 @@ FormPage {
 
     // Asked again when the link comes (back) up; then once more for what stayed silent.
     function read() {
-        if (!App.link.up || !payloadPage) return
+        if (!App.link.up || !payloadPage || App.viewOnly) return
         App.readSettings(page, false)
         reread.restart()
     }
@@ -86,6 +89,20 @@ FormPage {
             Text {
                 Layout.fillWidth: true
                 text: "Connect to the payload to see and change its settings."
+                color: Theme.textSecondary
+                font: AppFont.body(14, 500)
+                wrapMode: Text.WordWrap
+            }
+        }
+    }
+
+    FormSection {
+        visible: root.payloadPage && App.isConnected && App.viewOnly
+        FormRow {
+            Icon { name: "visibility"; size: 18; color: Theme.textSecondary }
+            Text {
+                Layout.fillWidth: true
+                text: "View only: this profile shows the payload and changes nothing on it. Turn View only off in its connection profile to set the payload from here."
                 color: Theme.textSecondary
                 font: AppFont.body(14, 500)
                 wrapMode: Text.WordWrap
@@ -202,7 +219,7 @@ FormPage {
         }
     }
     FormSection {
-        visible: root.page === 0 && App.isConnected
+        visible: root.page === 0 && root.setsPayload
         header: "Payload"
         footer: "When tracking stops obeying after a long session. Video, tracking and control drop for a while and come back by themselves."
         FormRow {
@@ -231,7 +248,7 @@ FormPage {
 
     // Payload settings. Until the payload answers, a setting shows a spinner.
     Repeater {
-        model: root.payloadPage && App.isConnected ? App.settingsSections(root.page) : []
+        model: root.payloadPage && root.setsPayload ? App.settingsSections(root.page) : []
         FormSection {
             id: section
             required property var modelData
@@ -274,7 +291,7 @@ FormPage {
     // (field test 2026-10-19), so there is no restart here.
     FormSection {
         id: webIsotherm
-        readonly property bool shown: root.page === 1 && App.isConnected
+        readonly property bool shown: root.page === 1 && root.setsPayload
         readonly property bool read: App.webIsotherm.enabled !== undefined
         property bool draftEnabled: false
         property int draftThreshold: 35
@@ -368,7 +385,7 @@ FormPage {
         id: stream
         property int camera: App.streamCameras[0].value
         readonly property var asked: App.streamAsked[String(camera)] || ({})
-        visible: root.page === 1 && App.isConnected
+        visible: root.page === 1 && root.setsPayload
         header: "The Orus L's own stream"
         footer: "For the video the Orus L serves itself, not a Herelink's (which has its own encoder). A lower bitrate loses fewer packets on a weak link, and lost packets freeze the picture until the next key frame. The payload does not report these settings back: what shows is what was asked in this session, and \"now\" is the bitrate measured arriving. (Unverified on the Orus L.)"
         ChoiceRow {

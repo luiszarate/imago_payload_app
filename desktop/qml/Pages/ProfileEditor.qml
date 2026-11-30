@@ -32,10 +32,17 @@ FormPage {
 
     FormSection {
         header: "Name"
+        footer: "View only: this computer shows the video, the HUD, tracking and detections, and sends nothing to the payload: no gimbal, zoom, camera or tracking control, and it never takes the gimbal manager. For a second screen beside the operator's."
         TextFieldRow {
             text: root.profile.name
             placeholder: "Name"
             onEdited: text => root.set("name", text)
+        }
+        RowDivider {}
+        SwitchRow {
+            title: "View only"
+            checked: root.draft.viewOnly === true
+            onToggled: on => root.set("viewOnly", on)
         }
     }
 

@@ -75,12 +75,17 @@ fun OperatorScreen(model: AppModel) {
                 screenHeight = with(density) { it.height.toDp() }
             },
         ) {
+            // A view-only profile shows no controls: the picture and its instruments only. The
+            // rails' last measures then count as nothing.
+            val controls = model.isConnected && !model.viewOnly
+            val cameraRail = if (controls) cameraRailWidth else 0.dp
+            val gimbalRail = if (controls) gimbalRailWidth else 0.dp
             // The camera draws its OSD down the left edge of the picture, under the camera rail
             // (field report 2026-10-15). With the setting on, the picture fits right of the rail
             // instead: a little smaller on a tablet, only shifted on a phone, whose picture is
             // narrower than the screen anyway. Taps, AI boxes and the reticle follow, because both
             // views fit the picture in the same frame.
-            val videoInset = if (model.isConnected && model.videoClearOfCameraRail && cameraRailEdge > 0.dp) {
+            val videoInset = if (controls && model.videoClearOfCameraRail && cameraRailEdge > 0.dp) {
                 cameraRailEdge + 8.dp
             } else 0.dp
             VideoSurface(model.video, model.videoWidth, model.videoHeight,
@@ -102,7 +107,7 @@ fun OperatorScreen(model: AppModel) {
             // The attitude indicator's, the thermal bar's and the tablet map's baseline.
             val bottomMargin = if (compact) 6.dp else 12.dp
             // Right of the camera rail: where the bar and the tablet's instruments may start.
-            val railLeading = gutter + cameraRailWidth + 10.dp
+            val railLeading = gutter + cameraRail + 10.dp
             val attitudeShown = model.showAttitude && attitudeSize.width > 0.dp
             val mapVisible = model.map.settings.visible
             // The tablet's bottom centre: the attitude indicator, or the map's card in its place
@@ -119,12 +124,12 @@ fun OperatorScreen(model: AppModel) {
                 screenWidth / 2 + centreWidth / 2 + INSTRUMENT_SPACING
             } else railLeading
             val thermalBarTop = screenHeight - bottomMargin - thermalBarHeight(compact)
-            val thermalTrailing = if (gimbalRailBottom > thermalBarTop - 8.dp) gutter + gimbalRailWidth + 10.dp else gutter
+            val thermalTrailing = if (controls && gimbalRailBottom > thermalBarTop - 8.dp) gutter + gimbalRail + 10.dp else gutter
             val thermalBar = model.showsThermalBar
 
             TopBar(safe.fillMaxWidth().padding(horizontal = gutter).padding(top = if (compact) 6.dp else 10.dp))
 
-            if (model.isConnected) {
+            if (controls) {
                 Row(
                     safe.fillMaxSize().padding(horizontal = gutter).padding(top = if (compact) 44.dp else 56.dp,
                                                                          bottom = 6.dp),
@@ -153,6 +158,7 @@ fun OperatorScreen(model: AppModel) {
             if (thermalBar) {
                 // Bottom right, so the attitude indicator keeps its place in the centre. The start
                 // inset counts from the screen's edge, so only the end keeps clear of a cutout.
+                // A view-only profile reads it (palette, scale, zoom and ISO) but cannot operate it.
                 ThermalBar(Modifier.align(Alignment.BottomStart)
                                .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.End))
                                .fillMaxWidth()
@@ -192,7 +198,7 @@ fun OperatorScreen(model: AppModel) {
                 val mapSide = 136.dp
                 val mapBottom = bottomMargin + if (thermalBar) thermalBarHeight(compact) + 8.dp else 0.dp
                 val mapTop = screenHeight - mapBottom - mapSide - 36.dp
-                val mapEnd = if (gimbalRailBottom > mapTop - 8.dp) gutter + gimbalRailWidth + 10.dp else gutter
+                val mapEnd = if (controls && gimbalRailBottom > mapTop - 8.dp) gutter + gimbalRail + 10.dp else gutter
                 Column(
                     Modifier.align(Alignment.BottomEnd)
                         .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.End))

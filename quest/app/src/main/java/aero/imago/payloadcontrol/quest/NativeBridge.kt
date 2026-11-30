@@ -98,6 +98,7 @@ internal class ProfileArgs(profile: ConnectionProfile) {
     @JvmField val controllerLabels: Boolean = profile.controls.controllerLabels
     @JvmField val headClutch: Boolean = profile.headTracking.clutch
     @JvmField val vignette: Boolean = profile.panel.vignette
+    @JvmField val viewOnly: Boolean = profile.viewOnly
 }
 
 /**
@@ -216,7 +217,8 @@ internal object Hud {
     const val IR_ZOOM = 108
     const val ISO_RANGE = 109
     const val WEB_FAILED = 110
-    const val DETECTIONS = 111
+    const val VIEW_ONLY = 111
+    const val DETECTIONS = 112
 
     /** The interface's margins around the picture, fractions of its width / height. */
     const val MARGIN_SIDE = 0.16f

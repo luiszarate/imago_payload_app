@@ -105,6 +105,7 @@ final class PayloadSession: @unchecked Sendable {
         case .manager: IMAGO_GIMBAL_PROTOCOL_MANAGER
         }
         config.wifi_keep_awake = profile.keepWifiAwake
+        config.view_only = profile.viewOnly
         config.video_smoothing_ms = UInt32(min(max(profile.videoSmoothingMs, 0), 500))
         config.video_resync_on_lag = profile.maxVideoLagMs > 0
         // A session by address hears the aircraft only on the port a ground unit forwards its

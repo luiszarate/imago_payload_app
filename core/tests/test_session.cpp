@@ -1383,3 +1383,52 @@ TEST_CASE("session: the radio's RSSI and SNR from the Herelink's RADIO_STATUS") 
         }
     }
 }
+
+TEST_CASE("session: a view-only session watches and never commands") {
+    sim::OrusSimulator::Options simOptions;
+    simOptions.autopilot = true; // a gimbal manager the viewer must not take
+    Fixture f(simOptions, [](imago_config& c) {
+        c.gimbal_protocol = IMAGO_GIMBAL_PROTOCOL_MANAGER;
+        c.view_only = true;
+    });
+    REQUIRE(waitFor([&] { return f.state().link_up; }, 2000));
+    // It still sees everything: telemetry, the gimbal's attitude, the manager's holder.
+    REQUIRE(waitFor([&] { return f.state().vehicle_altitude_valid && f.state().gimbal_valid; }, 2500));
+    REQUIRE(waitFor([&] { return f.state().gimbal_control == IMAGO_GIMBAL_CONTROL_OTHER; }, 2000));
+
+    f.simulator.clearReceived();
+    const float yaw0 = f.state().gimbal_yaw_deg;
+    // Every command is refused with no request id, and nothing reaches the payload.
+    CHECK(imago_gimbal_take_control(f.session, true) == 0);
+    imago_gimbal_set_rate(f.session, 0, 30);
+    CHECK(imago_gimbal_set_angle(f.session, -30, 10) == 0);
+    CHECK(imago_gimbal_set_mode(f.session, IMAGO_GIMBAL_MODE_FOLLOW) == 0);
+    CHECK(imago_camera_take_photo(f.session) == 0);
+    CHECK(imago_camera_set_recording(f.session, true) == 0);
+    CHECK(imago_camera_zoom(f.session, 1) == 0);
+    CHECK(imago_camera_zoom_to(f.session, 4) == 0);
+    imago_camera_zoom_target(f.session, 4);
+    CHECK(imago_camera_set_view(f.session, IMAGO_VIEW_IR) == 0);
+    CHECK(imago_camera_set_param(f.session, "C_SOURCE", IMAGO_VIEW_IR) == 0);
+    CHECK(imago_tracking_start_at(f.session, 0.5f, 0.5f, 0.1f, 0.1f) == 0);
+    CHECK(imago_tracking_point_at(f.session, 0.5f, 0.5f) == 0);
+    CHECK(imago_tracking_stop(f.session) == 0);
+    CHECK(imago_lrf_set_mode(f.session, 1) == 0);
+    CHECK(imago_ir_ffc(f.session) == 0);
+    CHECK(imago_web_set_isotherm(f.session, true, 35, 0) == 0);
+    CHECK(imago_web_restart(f.session, false) == 0);
+    CHECK(imago_media_delete(f.session, "DSC00001.JPG") == 0);
+    std::this_thread::sleep_for(std::chrono::milliseconds(600));
+
+    const auto received = f.simulator.received();
+    for (const auto& c : received.commands) {
+        // Only reads and stream requests, as any session sends them.
+        CHECK((c.command == MAV_CMD_SET_MESSAGE_INTERVAL || c.command == MAV_CMD_REQUEST_MESSAGE));
+    }
+    CHECK(received.params.empty());
+    CHECK(received.gimbal.empty());
+    CHECK(received.managerSetpoints == 0);
+    CHECK(f.state().gimbal_control == IMAGO_GIMBAL_CONTROL_OTHER);
+    CHECK(std::fabs(f.state().gimbal_yaw_deg - yaw0) < 1.0f);
+    CHECK(f.state().view_source != IMAGO_VIEW_IR);
+}

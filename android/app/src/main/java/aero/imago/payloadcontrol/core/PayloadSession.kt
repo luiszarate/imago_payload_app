@@ -239,6 +239,8 @@ class PayloadSession private constructor(
                 // Only for a session by address: in listen mode the link is that stream already.
                 telemetryPort = if (profile.mavlinkMode == ConnectionProfile.MavlinkMode.DIRECT &&
                                     profile.aircraftTelemetry) Imago.TELEMETRY_PORT else 0,
+                // The core refuses every command: a second screen never takes the gimbal.
+                viewOnly = profile.viewOnly,
                 decoder = video.handle,
                 listener = listener,
             )

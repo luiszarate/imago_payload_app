@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.outlined.Explore
 import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material3.DropdownMenu
@@ -65,7 +66,10 @@ fun TopBar(modifier: Modifier) {
     val model = LocalModel.current
     Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Box(Modifier.padding(end = 4.dp)) { Wordmark(16) }
-        if (model.isConnected) LinkPill()
+        if (model.isConnected) {
+            LinkPill()
+            if (model.viewOnly) StatusChip("View only", Icons.Filled.Visibility, Theme.text)
+        }
         // Fills the free space, so what is in it gets the room the fixed chips leave: the radio
         // chip first (it gives up its RSSI on a phone), the target chip at the right end,
         // shortened when it runs short.
@@ -198,7 +202,8 @@ private fun RadioChip(radio: RadioStatus) {
 
 /**
  * The laser range finder's distance, or "LRF off" / "LRF —", always there while connected: a
- * tap opens the Payload panel, where its rate is set (with the stream and the OSD).
+ * tap opens the Payload panel, where its rate is set (with the stream and the OSD). Not with a
+ * view-only profile: the panel only sets things.
  */
 @Composable
 private fun RangeFinderChip() {
@@ -212,7 +217,8 @@ private fun RangeFinderChip() {
         Box(
             Modifier
                 .scale(rememberPressScale(source))
-                .clickable(interactionSource = source, indication = null, role = Role.Button) { open = true }
+                .clickable(interactionSource = source, indication = null, enabled = !model.viewOnly,
+                           role = Role.Button) { open = true }
                 .semantics {
                     contentDescription = "Range finder and payload settings"
                     stateDescription = text

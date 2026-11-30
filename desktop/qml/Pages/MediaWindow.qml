@@ -60,6 +60,12 @@ ApplicationWindow {
     function askDelete(fromPreview) {
         const count = fromPreview ? 1 : media.selectionCount
         if (count === 0) return
+        // A second screen downloads but deletes nothing (the core would refuse it anyway).
+        if (App.viewOnly) {
+            viewOnlyNotice.open()
+            viewOnlyTimer.restart()
+            return
+        }
         deleteDialog.fromPreview = fromPreview
         deleteDialog.count = count
         deleteDialog.pairs = fromPreview ? (media.previewFile.pair || "").length > 0 : media.selectionHasPairs()
@@ -502,6 +508,47 @@ ApplicationWindow {
                 }
             }
         }
+    }
+
+    // Over the sheet and the preview alike, like the main window's notices.
+    Popup {
+        id: viewOnlyNotice
+        parent: Overlay.overlay
+        x: (parent.width - width) / 2
+        y: parent.height - height - 84
+        padding: 0
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        background: Rectangle {
+            radius: 14
+            color: Theme.alpha(Theme.surface, 0.94)
+            border.color: Theme.stroke
+        }
+        contentItem: Row {
+            padding: 8
+            leftPadding: 14
+            rightPadding: 14
+            spacing: 7
+            Accessible.role: Accessible.AlertMessage
+            Accessible.name: noticeText.text
+            Icon {
+                anchors.verticalCenter: parent.verticalCenter
+                name: "visibility"
+                size: 16
+                color: Theme.magenta
+            }
+            Text {
+                id: noticeText
+                anchors.verticalCenter: parent.verticalCenter
+                text: "View only: this profile deletes nothing on the payload"
+                color: Theme.text
+                font: AppFont.body(13, 600)
+            }
+        }
+    }
+    Timer {
+        id: viewOnlyTimer
+        interval: 3000
+        onTriggered: viewOnlyNotice.close()
     }
 
     FolderDialog {

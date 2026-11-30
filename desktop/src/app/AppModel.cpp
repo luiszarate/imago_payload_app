@@ -150,7 +150,7 @@ AppModel::AppModel(QObject* parent)
     };
 
     gamepad_.onGimbalRate = [this](float pitch, float yaw) {
-        if (session_) session_->setGimbalRate(pitch, yaw);
+        if (session_ && !viewOnly()) session_->setGimbalRate(pitch, yaw);
     };
     gamepad_.onZoom = [this](int direction) { zoom(direction); };
     gamepad_.onAction = [this](GamepadAction action) { handleGamepadAction(action); };
@@ -208,7 +208,8 @@ void AppModel::connectToPayload() {
         emit uiChanged();
         return;
     }
-    const ConnectionProfile profile = *it;
+    ConnectionProfile profile = *it;
+    profile.viewOnly = profile.viewOnly || viewOnlyThisRun_;
     if (const QString problem = profile.validationError(); !problem.isEmpty()) {
         setConnectError(problem);
         showConnections_ = true;
@@ -582,7 +583,7 @@ void AppModel::toggleGimbalControl() {
 /// it back, so CENTER and the joystick did nothing for the rest of the flight. A GCS that took
 /// over is left alone.
 void AppModel::keepGimbalControl() {
-    if (!usesGimbalManager() || gimbal_.control == Payload::ControlUnknown) {
+    if (!usesGimbalManager() || viewOnly() || gimbal_.control == Payload::ControlUnknown) {
         return;
     }
     const bool first = !gimbalControlSettled_;
@@ -659,6 +660,9 @@ void AppModel::toggleRecording() {
 }
 
 void AppModel::zoom(int direction) {
+    if (viewOnly()) {
+        return;
+    }
     if (direction != zoomDirection_) {
         zoomDirection_ = direction;
         emit zoomDirectionChanged();
@@ -671,7 +675,7 @@ void AppModel::zoom(int direction) {
 }
 
 void AppModel::zoomTo(double level) {
-    if (session_) session_->zoomTarget(static_cast<float>(level));
+    if (session_ && !viewOnly()) session_->zoomTarget(static_cast<float>(level));
 }
 
 QVariantList AppModel::zoomLevels(bool superResolution) const {
@@ -785,7 +789,7 @@ void AppModel::exportMarkedPoints() {
 // MARK: Tracking
 
 void AppModel::videoTapped(double x, double y) {
-    if (!session_) {
+    if (!session_ || viewOnly()) {
         return;
     }
     if (pointMode_) {
@@ -819,6 +823,9 @@ void AppModel::toggleDetection() {
 // MARK: Gamepad
 
 void AppModel::handleGamepadAction(GamepadAction action) {
+    if (viewOnly()) {
+        return;
+    }
     switch (action) {
     case GamepadAction::Shutter:
         shutter();

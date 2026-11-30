@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cstring>
 #include <new>
+#include <utility>
 
 struct imago_session {
     imago::Session impl;
@@ -27,6 +28,15 @@ template <typename F> auto guarded(imago_session* s, F&& f, decltype(f()) fallba
     } catch (...) {
         return fallback;
     }
+}
+
+// A command to the payload, the gimbal or the autopilot's gimbal manager: refused (the
+// fallback, no request id) in a view-only session, which only watches (imago_config.view_only).
+template <typename F> auto commanding(imago_session* s, F&& f, decltype(f()) fallback) noexcept {
+    if (s != nullptr && s->impl.viewOnly()) {
+        return fallback;
+    }
+    return guarded(s, std::forward<F>(f), fallback);
 }
 
 } // namespace
@@ -125,19 +135,19 @@ void imago_report_frame_presented(imago_session* s, int64_t receive_time_ns,
 }
 
 void imago_gimbal_set_rate(imago_session* s, float pitch_dps, float yaw_dps) {
-    guarded(s, [&] { s->impl.setGimbalRate(pitch_dps, yaw_dps); return 0; }, 0);
+    commanding(s, [&] { s->impl.setGimbalRate(pitch_dps, yaw_dps); return 0; }, 0);
 }
 
 uint32_t imago_gimbal_set_angle(imago_session* s, float pitch_deg, float yaw_deg) {
-    return guarded(s, [&] { return s->impl.setGimbalAngle(pitch_deg, yaw_deg); }, 0u);
+    return commanding(s, [&] { return s->impl.setGimbalAngle(pitch_deg, yaw_deg); }, 0u);
 }
 
 uint32_t imago_gimbal_set_mode(imago_session* s, imago_gimbal_mode mode) {
-    return guarded(s, [&] { return s->impl.setGimbalMode(mode); }, 0u);
+    return commanding(s, [&] { return s->impl.setGimbalMode(mode); }, 0u);
 }
 
 uint32_t imago_gimbal_take_control(imago_session* s, bool take) {
-    return guarded(s, [&] { return s->impl.takeGimbalControl(take); }, 0u);
+    return commanding(s, [&] { return s->impl.takeGimbalControl(take); }, 0u);
 }
 
 void imago_head_track_config_init(imago_head_track_config* cfg) {
@@ -147,23 +157,23 @@ void imago_head_track_config_init(imago_head_track_config* cfg) {
 }
 
 void imago_head_track_configure(imago_session* s, const imago_head_track_config* cfg) {
-    guarded(s, [&] { s->impl.headTrackConfigure(cfg); return 0; }, 0);
+    commanding(s, [&] { s->impl.headTrackConfigure(cfg); return 0; }, 0);
 }
 
 void imago_head_track_set_mode(imago_session* s, imago_head_track_mode mode) {
-    guarded(s, [&] { s->impl.headTrackSetMode(mode); return 0; }, 0);
+    commanding(s, [&] { s->impl.headTrackSetMode(mode); return 0; }, 0);
 }
 
 void imago_head_track_hold(imago_session* s, bool hold) {
-    guarded(s, [&] { s->impl.headTrackHold(hold); return 0; }, 0);
+    commanding(s, [&] { s->impl.headTrackHold(hold); return 0; }, 0);
 }
 
 void imago_head_track_recentre(imago_session* s) {
-    guarded(s, [&] { s->impl.headTrackRecentre(); return 0; }, 0);
+    commanding(s, [&] { s->impl.headTrackRecentre(); return 0; }, 0);
 }
 
 void imago_head_track_pose(imago_session* s, float yaw_deg, float pitch_deg, int64_t time_ns) {
-    guarded(s, [&] { s->impl.headTrackPose(yaw_deg, pitch_deg, time_ns); return 0; }, 0);
+    commanding(s, [&] { s->impl.headTrackPose(yaw_deg, pitch_deg, time_ns); return 0; }, 0);
 }
 
 void imago_head_track_pose_quaternion(imago_session* s, float w, float x, float y, float z,
@@ -171,7 +181,7 @@ void imago_head_track_pose_quaternion(imago_session* s, float w, float x, float 
     float yaw = 0;
     float pitch = 0;
     imago::HeadTracking::anglesFromQuaternion(w, x, y, z, yaw, pitch);
-    guarded(s, [&] { s->impl.headTrackPose(yaw, pitch, time_ns); return 0; }, 0);
+    commanding(s, [&] { s->impl.headTrackPose(yaw, pitch, time_ns); return 0; }, 0);
 }
 
 void imago_head_track_angles_from_quaternion(float w, float x, float y, float z, float* yaw_deg,
@@ -188,7 +198,7 @@ void imago_head_track_angles_from_quaternion(float w, float x, float y, float z,
 }
 
 void imago_gimbal_set_protocol(imago_session* s, imago_gimbal_protocol protocol) {
-    guarded(s, [&] { s->impl.setGimbalProtocol(protocol); return 0; }, 0);
+    commanding(s, [&] { s->impl.setGimbalProtocol(protocol); return 0; }, 0);
 }
 
 void imago_gimbal_set_fine_aim(imago_session* s, float floor_dps) {
@@ -196,27 +206,27 @@ void imago_gimbal_set_fine_aim(imago_session* s, float floor_dps) {
 }
 
 uint32_t imago_camera_set_mode(imago_session* s, imago_camera_mode mode) {
-    return guarded(s, [&] { return s->impl.setCameraMode(mode); }, 0u);
+    return commanding(s, [&] { return s->impl.setCameraMode(mode); }, 0u);
 }
 
 uint32_t imago_camera_take_photo(imago_session* s) {
-    return guarded(s, [&] { return s->impl.takePhoto(); }, 0u);
+    return commanding(s, [&] { return s->impl.takePhoto(); }, 0u);
 }
 
 uint32_t imago_camera_set_recording(imago_session* s, bool recording) {
-    return guarded(s, [&] { return s->impl.setRecording(recording); }, 0u);
+    return commanding(s, [&] { return s->impl.setRecording(recording); }, 0u);
 }
 
 uint32_t imago_camera_zoom(imago_session* s, int direction) {
-    return guarded(s, [&] { return s->impl.zoom(direction); }, 0u);
+    return commanding(s, [&] { return s->impl.zoom(direction); }, 0u);
 }
 
 uint32_t imago_camera_zoom_to(imago_session* s, float level) {
-    return guarded(s, [&] { return s->impl.zoomTo(level); }, 0u);
+    return commanding(s, [&] { return s->impl.zoomTo(level); }, 0u);
 }
 
 uint32_t imago_camera_zoom_range(imago_session* s, float percent) {
-    return guarded(s, [&] { return s->impl.zoomRange(percent); }, 0u);
+    return commanding(s, [&] { return s->impl.zoomRange(percent); }, 0u);
 }
 
 size_t imago_zoom_levels(int32_t zoom_mode, float* out, size_t capacity) {
@@ -244,7 +254,7 @@ uint32_t imago_web_read_ir_settings(imago_session* s) {
 
 uint32_t imago_web_set_isotherm(imago_session* s, bool enabled, int32_t threshold_c,
                                 int32_t measurement_range) {
-    return guarded(s, [&] { return s->impl.webSetIsotherm(enabled, threshold_c, measurement_range); }, 0u);
+    return commanding(s, [&] { return s->impl.webSetIsotherm(enabled, threshold_c, measurement_range); }, 0u);
 }
 
 int32_t imago_web_isotherm_range_for(int32_t threshold_c, int32_t current_range) {
@@ -252,7 +262,7 @@ int32_t imago_web_isotherm_range_for(int32_t threshold_c, int32_t current_range)
 }
 
 uint32_t imago_web_restart(imago_session* s, bool full_reboot) {
-    return guarded(s, [&] { return s->impl.webRestart(full_reboot); }, 0u);
+    return commanding(s, [&] { return s->impl.webRestart(full_reboot); }, 0u);
 }
 
 void imago_web_get_ir_settings(imago_session* s, imago_web_ir_settings* out) {
@@ -316,11 +326,11 @@ uint32_t imago_media_delete(imago_session* s, const char* name) {
     if (name == nullptr) {
         return 0;
     }
-    return guarded(s, [&] { return s->impl.mediaDelete(name); }, 0u);
+    return commanding(s, [&] { return s->impl.mediaDelete(name); }, 0u);
 }
 
 uint32_t imago_media_set_storage(imago_session* s, uint32_t index) {
-    return guarded(s, [&] { return s->impl.mediaSetStorage(index); }, 0u);
+    return commanding(s, [&] { return s->impl.mediaSetStorage(index); }, 0u);
 }
 
 void imago_session_set_recording_detail(imago_session* s, imago_recording_detail detail) {
@@ -328,19 +338,19 @@ void imago_session_set_recording_detail(imago_session* s, imago_recording_detail
 }
 
 void imago_camera_zoom_target(imago_session* s, float level) {
-    guarded(s, [&] { s->impl.setZoomTarget(level); return 0; }, 0);
+    commanding(s, [&] { s->impl.setZoomTarget(level); return 0; }, 0);
 }
 
 uint32_t imago_camera_focus(imago_session* s, int direction) {
-    return guarded(s, [&] { return s->impl.focus(direction); }, 0u);
+    return commanding(s, [&] { return s->impl.focus(direction); }, 0u);
 }
 
 uint32_t imago_camera_autofocus(imago_session* s) {
-    return guarded(s, [&] { return s->impl.autoFocus(); }, 0u);
+    return commanding(s, [&] { return s->impl.autoFocus(); }, 0u);
 }
 
 uint32_t imago_camera_set_view(imago_session* s, imago_view_source source) {
-    return guarded(s, [&] {
+    return commanding(s, [&] {
         return s->impl.setCameraParam(imago::orus::param::kViewSource,
                                       static_cast<uint32_t>(source));
     }, 0u);
@@ -350,7 +360,7 @@ uint32_t imago_camera_set_param(imago_session* s, const char* param_id, uint32_t
     if (param_id == nullptr) {
         return 0;
     }
-    return guarded(s, [&] { return s->impl.setCameraParam(param_id, value); }, 0u);
+    return commanding(s, [&] { return s->impl.setCameraParam(param_id, value); }, 0u);
 }
 
 int imago_camera_read_param(imago_session* s, const char* param_id) {
@@ -361,33 +371,33 @@ int imago_camera_read_param(imago_session* s, const char* param_id) {
 }
 
 uint32_t imago_tracker_set_function(imago_session* s, imago_tracker_function function) {
-    return guarded(s, [&] {
+    return commanding(s, [&] {
         return s->impl.setCameraParam(imago::orus::param::kTrackerFunction,
                                       static_cast<uint32_t>(function));
     }, 0u);
 }
 
 uint32_t imago_tracking_set_mode(imago_session* s, imago_tracking_mode mode) {
-    return guarded(s, [&] { return s->impl.setTrackingMode(mode); }, 0u);
+    return commanding(s, [&] { return s->impl.setTrackingMode(mode); }, 0u);
 }
 
 uint32_t imago_tracking_start_at(imago_session* s, float x, float y, float w, float h) {
-    return guarded(s, [&] { return s->impl.trackAt(x, y, w, h); }, 0u);
+    return commanding(s, [&] { return s->impl.trackAt(x, y, w, h); }, 0u);
 }
 
 uint32_t imago_tracking_point_at(imago_session* s, float x, float y) {
-    return guarded(s, [&] { return s->impl.pointAt(x, y); }, 0u);
+    return commanding(s, [&] { return s->impl.pointAt(x, y); }, 0u);
 }
 
 uint32_t imago_tracking_stop(imago_session* s) {
-    return guarded(s, [&] { return s->impl.setTrackingMode(IMAGO_TRACKING_STOP); }, 0u);
+    return commanding(s, [&] { return s->impl.setTrackingMode(IMAGO_TRACKING_STOP); }, 0u);
 }
 
 uint32_t imago_lrf_set_mode(imago_session* s, uint32_t mode) {
     if (mode > 3) {
         return 0;
     }
-    return guarded(s, [&] { return s->impl.setCameraParam(imago::orus::param::kLrfMode, mode); },
+    return commanding(s, [&] { return s->impl.setCameraParam(imago::orus::param::kLrfMode, mode); },
                    0u);
 }
 
@@ -410,15 +420,15 @@ size_t imago_ir_palette_colors(int32_t ir_camera_type, uint32_t index, uint32_t*
 }
 
 uint32_t imago_ir_ffc(imago_session* s) {
-    return guarded(s, [&] { return s->impl.irFfc(); }, 0u);
+    return commanding(s, [&] { return s->impl.irFfc(); }, 0u);
 }
 
 uint32_t imago_ir_set_ffc_mode(imago_session* s, bool automatic) {
-    return guarded(s, [&] { return s->impl.setIrFfcMode(automatic); }, 0u);
+    return commanding(s, [&] { return s->impl.setIrFfcMode(automatic); }, 0u);
 }
 
 uint32_t imago_ir_set_isotherm(imago_session* s, bool enabled, float low_c, float high_c) {
-    return guarded(s, [&] { return s->impl.setIsotherm(enabled, low_c, high_c); }, 0u);
+    return commanding(s, [&] { return s->impl.setIsotherm(enabled, low_c, high_c); }, 0u);
 }
 
 uint32_t imago_stream_resolution_count(uint32_t cam_id) {
@@ -440,14 +450,14 @@ uint32_t imago_stream_set_bitrate(imago_session* s, uint32_t cam_id, uint32_t bi
     if (bits_per_s < IMAGO_STREAM_BITRATE_MIN || bits_per_s > IMAGO_STREAM_BITRATE_MAX) {
         return 0;
     }
-    return guarded(s, [&] { return s->impl.streamSetting(cam_id, 0, bits_per_s); }, 0u);
+    return commanding(s, [&] { return s->impl.streamSetting(cam_id, 0, bits_per_s); }, 0u);
 }
 
 uint32_t imago_stream_set_resolution(imago_session* s, uint32_t cam_id, uint32_t level) {
     if (level >= imago::orus::streamResolutions(cam_id).size()) {
         return 0;
     }
-    return guarded(s, [&] { return s->impl.streamSetting(cam_id, 1, level); }, 0u);
+    return commanding(s, [&] { return s->impl.streamSetting(cam_id, 1, level); }, 0u);
 }
 
 } // extern "C"

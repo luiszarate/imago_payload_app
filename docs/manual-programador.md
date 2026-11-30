@@ -258,7 +258,7 @@ software), `IMAGO_FFMPEG_LOG=1`.
 
 | Grupo | Funciones | Notas |
 | --- | --- | --- |
-| Configuración | `imago_config_init`, `imago_config` | Modo directo (`payload_ip`) o escucha (`NULL`, típico de Herelink), RTSP, protocolo de gimbal, guardia de retraso, keep-awake, suavizado. `telemetry_port` (0 = apagado, por defecto): en modo directo abre un segundo socket UDP, solo de recepción (`Session::openTelemetryPort`, `drainTelemetry`, `handleForwarded`), para el MAVLink del avión que reenvía la unidad de tierra (Herelink: 14550). De ahí la telemetría del autopiloto llena `imago_state.vehicle_*` (`PayloadModel::handleForwardedTelemetry`) y una grabación detallada guarda todo lo que no sea del payload ni de esta sesión; `mavlink_telemetry_messages` los cuenta. Se lee entre dos esperas del enlace, hasta 64 datagramas por vuelta. Si el puerto no se puede abrir (o es el del enlace) la sesión sigue sin él y emite `IMAGO_EVENT_TELEMETRY_UNAVAILABLE`. Lo usan las cuatro apps (14550; en iOS, Android y escritorio según el interruptor **Aircraft telemetry** del perfil) e `imago-cli --telemetry-port N` |
+| Configuración | `imago_config_init`, `imago_config` | Modo directo (`payload_ip`) o escucha (`NULL`, típico de Herelink), RTSP, protocolo de gimbal, guardia de retraso, keep-awake, suavizado. `telemetry_port` (0 = apagado, por defecto): en modo directo abre un segundo socket UDP, solo de recepción (`Session::openTelemetryPort`, `drainTelemetry`, `handleForwarded`), para el MAVLink del avión que reenvía la unidad de tierra (Herelink: 14550). De ahí la telemetría del autopiloto llena `imago_state.vehicle_*` (`PayloadModel::handleForwardedTelemetry`) y una grabación detallada guarda todo lo que no sea del payload ni de esta sesión; `mavlink_telemetry_messages` los cuenta. Se lee entre dos esperas del enlace, hasta 64 datagramas por vuelta. Si el puerto no se puede abrir (o es el del enlace) la sesión sigue sin él y emite `IMAGO_EVENT_TELEMETRY_UNAVAILABLE`. Lo usan las cuatro apps (14550; en iOS, Android y escritorio según el interruptor **Aircraft telemetry** del perfil) e `imago-cli --telemetry-port N`. `view_only` (falso por defecto): un visor; ver "Solo visor" abajo |
 | Sesión | `imago_session_create/start/stop/destroy`, `imago_session_get_state` | El estado es una copia consistente; leerlo a la frecuencia de pantalla |
 | Grabación | `imago_session_start_recording/stop_recording`, `imago_session_set_recording_detail` | `.tlog` del MAVLink: `IMAGO_RECORDING_FULL` (todo + métricas de la app, por defecto en el core) o `IMAGO_RECORDING_COMPACT` (ver §8.5) |
 | Video | `imago_video_start/stop`, `imago_report_frame_presented`, `imago_now_ns` | Las apps reportan decodificado/mostrado para el HUD |
@@ -270,6 +270,19 @@ software), `IMAGO_FFMPEG_LOG=1`.
 | Web | `imago_web_read_ir_settings/set_isotherm/restart/get_ir_settings`, `imago_web_isotherm_range_for` | Ver §8.5c. `imago_web_isotherm_range_for(umbral, rango)`: el rango de medición que pide un umbral (sobre `IMAGO_WEB_ISOTHERM_LOW_RANGE_MAX_C` = 150 °C, el alto; si no, el actual). Función pura (`web::isothermRangeFor`), probada en `test_orus.cpp` |
 | Media | `imago_media_get_state/refresh/set_active/get_files/get_flights/request_thumbnail/copy_thumbnail/download/cancel_downloads/delete/set_storage` | Ver §8.5d |
 | Otros | `imago_lrf_set_mode`, `imago_stream_set_bitrate/resolution`, `imago_stream_resolution_count/size` | El stream propio de la Orus L, por cámara (`imago_stream_camera`: 1 EO, 2 IR, según los ejemplos de Gremsy; *sin verificar*). El bitrate va de `IMAGO_STREAM_BITRATE_MIN` a `_MAX` (512 kb/s a 16 Mb/s) y la resolución es un nivel cuya medida da el core; fuera de rango no se envía nada y devuelven 0. El payload no reporta ninguno de los dos. Las cuatro apps eligen la cámara 1 o 2 (iOS, Android y escritorio mandaban la 0 hasta el 2026-11-18) |
+
+**Solo visor** (`imago_config.view_only`, 2026-11-30): la sesión recibe todo (video,
+telemetría, tracking, detecciones, el dueño del gimbal manager) y no manda ningún comando. Las
+funciones que mandarían uno pasan por `commanding()` en `capi.cpp` en lugar de `guarded()`:
+gimbal (incluidos `take_control` y `set_protocol`), head tracking, cámara y zoom, tracking,
+telémetro, IR, stream, la isoterma y el reinicio de la página web, y `media_delete` /
+`media_set_storage`; en un visor no hacen nada y devuelven 0 (sin `request_id`, sin aviso). Lo
+que solo lee sigue igual: las peticiones periódicas de la sesión, `read_param`, la lectura de
+la página web, la lista y las descargas de media. Así una segunda pantalla no le quita el gimbal
+al operador por error, aunque una app olvide esconder un control. Prueba: `session: a
+view-only session watches and never commands` (`orus-sim --autopilot`: no llega ningún
+`COMMAND_LONG` salvo intervalos y peticiones, ningún `PARAM_EXT_SET`, ninguna actitud ni
+setpoint del manager).
 
 Cada comando con acuse devuelve un `request_id` (> 0) que vuelve en un evento
 `IMAGO_EVENT_COMMAND_RESULT` o `IMAGO_EVENT_PARAM_RESULT` (`result` 0 = aceptado, -1 = sin
@@ -567,7 +580,37 @@ espacio de referencia tanto del panel como del yaw de la cabeza.
 ### 8.2 Gimbal
 
 - Tres protocolos por perfil: `GIMBAL_DEVICE_SET_ATTITUDE` (como el SDK de Gremsy),
-  `DO_MOUNT_CONTROL`, o el **gimbal manager** del autopiloto PX4. Con el manager, las tres
+  `DO_MOUNT_CONTROL`, o el **gimbal manager** del autopiloto PX4. Desde el 2026-11-30 el
+  manager es el predeterminado en las cuatro apps (perfiles nuevos, los de fábrica y los
+  guardados sin el campo); los perfiles guardados con *direct*, el predeterminado anterior,
+  pasan una sola vez al manager al cargarse (iOS `ProfileStore.load`, bandera
+  `connectionProfiles.gimbalManagerDefault`), salvo los de loopback (127.0.0.1: orus-sim, que
+  solo tiene manager con `--autopilot`; el perfil de fábrica del simulador sigue en *direct*).
+  Uno que se ponga en *direct* después se respeta. La curva del joystick
+  (`GimbalInputShaper.expo`) pasó de 0.55 a 0.2, con la misma migración única para una curva
+  guardada que seguía en 0.55 (bandera `controls.gimbalShaper.curveDefault`).
+- **Solo visor** en las apps: interruptor **View only** del perfil → `imago_config.view_only`.
+  Conectado así, la app no muestra los rieles de cámara y gimbal (ni el joystick), deja la
+  barra térmica visible pero deshabilitada, pone el chip "View only" tras el del enlace, el chip
+  del telémetro no abre el panel Payload, los toques y el pellizco sobre el video no hacen nada,
+  el gamepad no manda nada, no toma el gimbal manager, Settings cambia las secciones del payload
+  por una nota (la velocidad del joystick, local, sigue) y Media no borra. Los rieles ocultos
+  dejan de contar para la barra térmica, el mapa y el margen del video. iOS: `viewOnly` en
+  `ConnectionProfile` y `AppModel`, `LaunchHook -imagoViewOnly`. Android: `viewOnly` en
+  `ConnectionProfile.kt` y `AppModel.kt`, JNI `sessionCreate(..., viewOnly)`; migraciones
+  puras (`ConnectionProfile.movedToGimbalManager`, `GimbalInputShaper.withNewDefaultCurve`) con
+  pruebas en `MigrationTest.kt`; el perfil de fábrica del simulador apunta a `10.0.2.2` (el
+  equipo del emulador) y también se queda en *direct*. Escritorio: `ConnectionProfile`,
+  `GimbalInputShaper::load`, `AppModel::viewOnly`, `--view-only` (solo esa ejecución, no lo
+  guarda en el perfil), pruebas en `tests/test_logic.cpp`. Quest: `viewOnly` en `Profiles.kt` →
+  `ProfileArgs` → `quest_jni.cpp` → `Profile::viewOnly`; la migración la marca la versión de
+  `profiles.json` (2 → 3; la curva vive en cada perfil); campo HUD `kViewOnly` = 111 (las
+  detecciones pasan a 112) para que `HudPainter` esconda los rieles, la píldora PAYLOAD, los
+  botones de la barra térmica y los chips de control; el nativo no arranca el head tracking y
+  los controles no mandan nada salvo vista despejada y colocar la pantalla; prueba
+  `aViewOnlySeatShowsNoControlsAndSaysSo`. En todas, la bandera de la migración se pone también
+  en el primer arranque sin nada guardado, para que un *direct* o una curva elegidos ese día no
+  se muevan después. Con el manager, las tres
   apps toman el control primario en cuanto oyen el estado y lo vuelven a tomar si queda en
   "nadie" sin que el operador lo haya soltado (cada 5 s como mucho; `keepGimbalControl` en
   `AppModel.swift`, `AppModel.kt` y `desktop/src/app/AppModel.cpp`); si lo tiene una

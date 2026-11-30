@@ -130,6 +130,10 @@ private struct MediaBrowser: View {
 
     private func askDelete(_ files: [MediaFile]) {
         guard !files.isEmpty else { return }
+        guard !model.viewOnly else {
+            model.show("View only: this profile deletes nothing on the payload", .info)
+            return
+        }
         deleteRequest = MediaDeleteRequest(files: files)
     }
 }

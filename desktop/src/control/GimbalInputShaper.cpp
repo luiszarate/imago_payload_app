@@ -9,6 +9,9 @@
 namespace {
 
 const char* kKey = "controls.gimbalShaper";
+/// Set once a stored curve still at the old default moved to the new one.
+const char* kCurveDefaultKey = "controls.gimbalShaper.curveDefault";
+constexpr float kOldDefaultExpo = 0.55f;
 
 /// A digital input: -1, 0 or 1 (a half-pressed analog button counts once past half way).
 float sign(float value) {
@@ -82,7 +85,7 @@ void GimbalInputShaper::save(QSettings& settings) const {
                                             .toJson(QJsonDocument::Compact)));
 }
 
-GimbalInputShaper GimbalInputShaper::load(const QSettings& settings) {
+GimbalInputShaper GimbalInputShaper::load(QSettings& settings) {
     GimbalInputShaper shaper;
     const QJsonObject json =
         QJsonDocument::fromJson(settings.value(QLatin1String(kKey)).toByteArray()).object();
@@ -93,5 +96,15 @@ GimbalInputShaper GimbalInputShaper::load(const QSettings& settings) {
             shaper.set(it.key(), it.value().toBool() ? 1.0 : 0.0);
         }
     }
+    if (settings.value(QLatin1String(kCurveDefaultKey), false).toBool()) {
+        return shaper;
+    }
+    // Saved when another setting changed, with the curve left at the old default: once, it takes
+    // the new one; a curve set to 0.55 afterwards stays. Nothing saved: nothing to move.
+    if (!json.isEmpty() && std::fabs(shaper.expo - kOldDefaultExpo) < 0.001f) {
+        shaper.expo = GimbalInputShaper().expo;
+        shaper.save(settings);
+    }
+    settings.setValue(QLatin1String(kCurveDefaultKey), true);
     return shaper;
 }

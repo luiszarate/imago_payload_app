@@ -69,7 +69,9 @@ files folder, so `adb` can still read or replace them:
 Pull, edit and push it with `adb pull` / `adb push` (or through MTP on a computer). The fields
 mirror the Android app's profiles (`mavlinkMode` "direct" or "listen", `payloadIP`,
 `mavlinkPort`, `localPort`, `videoURL`, `videoTransport`, `gimbalProtocol`, `maxVideoLagMs`,
-`videoSmoothingMs`), plus:
+`videoSmoothingMs`; `gimbalProtocol` is `manager`, the autopilot's gimbal manager, unless the
+profile says otherwise; a file from before 2026-11-30 moves its `attitude` profiles to it once,
+except one at 127.0.0.1, and a stick `expo` still at the old 0.55 to 0.2), plus:
 
 | Block | Field | Meaning |
 | --- | --- | --- |
@@ -81,6 +83,7 @@ mirror the Android app's profiles (`mavlinkMode` "direct" or "listen", `payloadI
 | | `invertPitch`, `invertYaw` | which way the first two degrees of each axis go; the core then learns the real direction from the gimbal's attitude and keeps it (field test 2026-11-09: both axes ran to the stops with a plain loop) |
 | (top level) | `recordLog` | each VR session records its MAVLink to `files/logs/quest-<time>.tlog` from the start (default true); the **LOG** button of the top bar stops and starts it |
 | | `detailedLog` | every message plus the app's measurements (default true); false keeps the other apps' compact log |
+| (top level) | `viewOnly` | a second seat beside the operator's (default false; "View only" on the panel): the video, the HUD, tracking and detections, and nothing sent to the payload. In VR the rails, the **PAYLOAD** pill, the thermal bar's buttons and the controller cards are gone, a **VIEW ONLY** chip is in the top bar, the controllers and the trigger on the picture command nothing, head tracking stays off and the gimbal manager is never taken (the core's `imago_config.view_only` refuses every command anyway) |
 | (top level) | `keepWifiAwake` | a tiny datagram ~30/s keeps the headset's Wi-Fi out of power save (default true) |
 
 A "direct" profile also listens on UDP 14550 for the aircraft's MAVLink as a Herelink forwards
@@ -88,7 +91,7 @@ it (the core's `telemetry_port`, receive only): the map, the aircraft's figures 
 `.tlog` get the autopilot's telemetry while the payload is commanded at its own address.
 Behind a router of your own the forwarded stream has to be let through to the headset (a UDP
 port forward of 14550).
-| `controls` | `maxYawDps`, `maxPitchDps`, `deadzone`, `expo`, `zoomCompensation` | the right stick as a gimbal joystick, as in the other apps |
+| `controls` | `maxYawDps`, `maxPitchDps`, `deadzone`, `expo`, `zoomCompensation` | the right stick as a gimbal joystick, as in the other apps (`expo` 0.2 by default) |
 | | `fineAim` | slow stick moves go as angles (the Orus L ignores rates under ~2 deg/s), default true |
 | | `fineAimDps` | ... under this rate, default 2; the **Controls** sheet in VR (top bar) sets it and the speeds above with sliders and saves them here |
 | | `trimFactor` | while head tracking is on the stick trims the aim at this fraction of the speed |

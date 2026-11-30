@@ -128,6 +128,14 @@ typedef struct imago_config {
        0 = 8000. */
     const char* web_host;
     uint16_t web_port;
+    /* A viewer: video, telemetry, tracking and detections as usual, but no command ever goes to
+       the payload, the gimbal or the autopilot's gimbal manager. Every function that would send
+       one (gimbal, head tracking, camera, zoom, tracking, range finder, IR, stream, the web
+       page's isotherm and restart, media delete and storage) does nothing and returns 0, so a
+       second screen cannot take the gimbal from the operator by mistake. Requests that only
+       read (status, settings, the web page, media lists and downloads) still go. Default
+       false. */
+    bool view_only;
 } imago_config;
 
 /* Fills cfg with defaults. payload_ip stays NULL and must be set by the caller. */

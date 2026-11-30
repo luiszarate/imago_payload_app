@@ -116,8 +116,13 @@ private fun ProfileEditor(profile: ConnectionProfile, onCancel: () -> Unit, onSa
             }
         },
     ) {
-        formSection("name", "Name") {
+        formSection(
+            "name", "Name",
+            "View only: this device shows the video, the HUD, tracking and detections, and sends nothing to the payload: no gimbal, zoom, camera or tracking control, and it never takes the gimbal manager. For a second screen beside the operator's.",
+        ) {
             Field("Name", draft.name) { draft = draft.copy(name = it) }
+            RowDivider()
+            SwitchRow("View only", draft.viewOnly) { draft = draft.copy(viewOnly = it) }
         }
         formSection(
             "payload", "Payload (MAVLink)",

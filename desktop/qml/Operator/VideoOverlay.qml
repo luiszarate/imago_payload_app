@@ -126,7 +126,10 @@ Item {
         }
     }
 
+    // A view-only profile watches: no tracking, no point, no zoom from the picture (the map
+    // keeps its own wheel).
     TapHandler {
+        enabled: !App.viewOnly
         acceptedButtons: Qt.LeftButton
         onTapped: point => {
             const p = point.position
@@ -139,6 +142,7 @@ Item {
     // Pinch on a touch screen: zoom while the fingers spread or close.
     PinchHandler {
         id: pinch
+        enabled: !App.viewOnly
         target: null
         property int direction: 0
         onScaleChanged: {
@@ -158,6 +162,7 @@ Item {
 
     // Mouse wheel: zoom while it turns.
     WheelHandler {
+        enabled: !App.viewOnly
         acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
         onWheel: event => {
             const d = event.angleDelta.y > 0 ? 1 : (event.angleDelta.y < 0 ? -1 : 0)

@@ -65,6 +65,8 @@ int main(int argc, char* argv[]) {
     const QCommandLineOption profile(QStringLiteral("profile"), QStringLiteral("Select the profile named <name>."),
                                      QStringLiteral("name"));
     const QCommandLineOption connectNow(QStringLiteral("connect"), QStringLiteral("Connect with the selected profile."));
+    const QCommandLineOption viewOnly(QStringLiteral("view-only"),
+                                      QStringLiteral("Connect view only this run, without changing the profile."));
     const QCommandLineOption open(QStringLiteral("open"),
                                   QStringLiteral("Open settings, connections or hud; or, a moment before the "
                                                  "screenshot, the payload panel (payload) or the thermal bar's web "
@@ -90,7 +92,8 @@ int main(int argc, char* argv[]) {
                                          QStringLiteral("Download Media to <dir> this run, without saving it."),
                                          QStringLiteral("dir"));
     parser.addOptions(
-        {screenshot, delay, profile, connectNow, open, windowSize, view, media, mediaSize, mediaDemo, mediaFolder});
+        {screenshot, delay, profile, connectNow, viewOnly, open, windowSize, view, media, mediaSize, mediaDemo,
+         mediaFolder});
     parser.process(app);
     const int startView = parser.isSet(view) ? viewSource(parser.value(view)) : -1;
     if (parser.isSet(view) && startView < 0) {
@@ -155,6 +158,7 @@ int main(int argc, char* argv[]) {
             }
         });
     }
+    model.setViewOnlyThisRun(parser.isSet(viewOnly));
     if (parser.isSet(connectNow)) {
         model.connectToPayload();
     }

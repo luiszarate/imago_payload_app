@@ -52,6 +52,17 @@ Item {
             }
         }
 
+        // A view-only profile: this screen watches and commands nothing.
+        StatusChip {
+            visible: App.isConnected && App.viewOnly
+            icon: "visibility"
+            text: "View only"
+            tint: Theme.text
+            Layout.minimumWidth: implicitWidth
+            Accessible.role: Accessible.StaticText
+            Accessible.name: "View only"
+        }
+
         // The Herelink's radio link, coloured by the level the core works out (amber weak, red
         // critical or lost). The SNR alone when the bar runs out of room: it is what anticipates a
         // cut (it fell to about 0 dB before each loss of the 2026-11-17 flight).
@@ -159,7 +170,7 @@ Item {
 
         // The laser range finder's distance, or "LRF off" / "LRF —", always there while
         // connected: a click opens the Payload panel, where its rate is set (with the stream and
-        // the OSD).
+        // the OSD). Not in a view-only profile: the panel only sets things.
         StatusChip {
             id: rangeFinderChip
             readonly property bool off: App.cameraValues["LRF_MODE"] === 3
@@ -169,13 +180,14 @@ Item {
             tint: App.camera.hasLaserRange ? Theme.textSecondary : Theme.textTertiary
             border.color: rangeFinderMouse.containsMouse || payloadPanel.opened ? Theme.stroke : "transparent"
             Layout.minimumWidth: implicitWidth
-            Accessible.role: Accessible.Button
-            Accessible.name: "Range finder and payload settings"
+            Accessible.role: App.viewOnly ? Accessible.StaticText : Accessible.Button
+            Accessible.name: App.viewOnly ? "Range finder" : "Range finder and payload settings"
             Accessible.description: text
-            Accessible.onPressAction: payloadPanel.open()
+            Accessible.onPressAction: if (!App.viewOnly) payloadPanel.open()
 
             MouseArea {
                 id: rangeFinderMouse
+                enabled: !App.viewOnly
                 anchors.fill: parent
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor

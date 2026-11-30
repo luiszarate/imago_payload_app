@@ -45,7 +45,7 @@ struct SettingsView: View {
                     displaySection
                     mapSection
                     markedPointsSection
-                    if model.isConnected {
+                    if model.isConnected && !model.viewOnly {
                         PayloadServiceSection()
                     }
                 }
@@ -57,7 +57,15 @@ struct SettingsView: View {
                 case .controller:
                     GamepadSettingsSections()
                 default:
-                    if model.isConnected {
+                    if model.isConnected && model.viewOnly {
+                        Section {
+                            Text("View only: this profile shows the payload and changes nothing on it. Turn View only off in its connection profile to set the payload from here.")
+                                .foregroundStyle(Theme.textSecondary)
+                        }
+                        if page == .gimbal {
+                            joystickSpeedSection
+                        }
+                    } else if model.isConnected {
                         ForEach(page.sections) { PayloadSettingSection(section: $0) }
                         if page == .thermal {
                             WebIsothermSection()

@@ -103,6 +103,9 @@ class AppModel : public QObject {
     /// Zoom direction currently commanded, so the slider lets go when a continuous zoom takes over.
     Q_PROPERTY(int zoomDirection READ zoomDirection NOTIFY zoomDirectionChanged)
     Q_PROPERTY(bool usesGimbalManager READ usesGimbalManager NOTIFY connectionChanged)
+    /// Connected with a view-only profile: the core refuses every command, and the controls are
+    /// not shown.
+    Q_PROPERTY(bool viewOnly READ viewOnly NOTIFY connectionChanged)
 
     // Thermal bar: shown while the view is IR or IR + EO.
     Q_PROPERTY(bool showsThermalBar READ showsThermalBar NOTIFY thermalChanged)
@@ -207,6 +210,10 @@ class AppModel : public QObject {
 
     /// The picture goes to this window's VideoOutput; its swaps time the presentation.
     void attachWindow(QQuickWindow* window);
+
+    /// Development aid (--view-only): the next connections are view only, without changing the
+    /// profile.
+    void setViewOnlyThisRun(bool on) { viewOnlyThisRun_ = on; }
 
     /// The current picture, for a still or a check of the video path.
     QImage videoSnapshot() { return video_.snapshot(); }
@@ -385,6 +392,7 @@ class AppModel : public QObject {
     QVariantMap toast() const { return toast_; }
     int zoomDirection() const { return zoomDirection_; }
     bool usesGimbalManager() const;
+    bool viewOnly() const { return session_ && session_->profile().viewOnly; }
     QVariantMap cameraValues() const { return cameraValues_; }
     QVariantMap gimbalTuning() const { return gimbalTuning_.toVariant(); }
     QVariantList gamepadAxes() const;
@@ -491,6 +499,7 @@ class AppModel : public QObject {
     MapModel map_;
     QList<ConnectionProfile> profiles_;
     QString selectedProfileId_;
+    bool viewOnlyThisRun_ = false;
     std::unique_ptr<PayloadSession> session_;
     VideoDecoder video_;
     GamepadController gamepad_;

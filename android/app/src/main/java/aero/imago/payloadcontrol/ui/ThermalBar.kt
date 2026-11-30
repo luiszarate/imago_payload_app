@@ -84,6 +84,7 @@ import kotlin.math.abs
  * needs it (decided 2026-10-16). It sits beside the attitude indicator, which stays in the
  * centre, and gives up detail as the room shrinks: on a tablet it fits in the black band under
  * the 16:9 picture; on a phone it keeps the palette and folds the rest into one menu.
+ * A view-only profile reads it (palette, scale, zoom and ISO) but cannot open or step anything.
  */
 @Composable
 fun ThermalBar(modifier: Modifier) {
@@ -200,7 +201,7 @@ private fun PaletteMenu(current: Int?, cameraType: Int, colors: List<Color>, com
                 .width(if (named) (if (compact) 118.dp else 150.dp) else (if (compact) 44.dp else 50.dp))
                 .height(buttonHeight(compact))
                 .background(Theme.surfaceRaised, RoundedCornerShape(12.dp))
-                .clickable(role = Role.Button) { open = true }
+                .clickable(enabled = !model.viewOnly, role = Role.Button) { open = true }
                 .semantics {
                     contentDescription = "IR palette"
                     stateDescription = name ?: "Unknown"
@@ -249,10 +250,10 @@ private fun ZoomStepper(compact: Boolean) {
         Modifier.height(buttonHeight(compact)).background(Theme.surfaceRaised, RoundedCornerShape(12.dp)),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        StepButton(Icons.Filled.Remove, "IR zoom out", (zoom ?: 1) > 1, compact) { model.stepIRZoom(-1) }
+        StepButton(Icons.Filled.Remove, "IR zoom out", !model.viewOnly && (zoom ?: 1) > 1, compact) { model.stepIRZoom(-1) }
         Text(zoom?.let { "$it×" } ?: "—", style = AppFont.figures(if (compact) 13 else 15, 600), maxLines = 1,
              modifier = Modifier.semantics { contentDescription = "IR zoom ${zoom ?: 1} times" })
-        StepButton(Icons.Filled.Add, "IR zoom in", (zoom ?: 1) < 8, compact) { model.stepIRZoom(1) }
+        StepButton(Icons.Filled.Add, "IR zoom in", !model.viewOnly && (zoom ?: 1) < 8, compact) { model.stepIRZoom(1) }
     }
 }
 
@@ -289,7 +290,8 @@ private fun MoreMenu(compact: Boolean) {
             Icons.Filled.Tune, "IR", zoom?.let { "$it×" } ?: " ", compact, active = iso.on,
             modifier = Modifier
                 .scale(rememberPressScale(source))
-                .clickable(interactionSource = source, indication = null, role = Role.Button) { open = true }
+                .clickable(interactionSource = source, indication = null, enabled = !model.viewOnly,
+                           role = Role.Button) { open = true }
                 .semantics { contentDescription = "Thermal settings" },
         )
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
@@ -353,7 +355,8 @@ private fun IsothermButton(compact: Boolean) {
             modifier = Modifier
                 .scale(rememberPressScale(source))
                 .alpha(if (iso.known) 1f else 0.55f)
-                .clickable(interactionSource = source, indication = null, role = Role.Button) { open = true }
+                .clickable(interactionSource = source, indication = null, enabled = !model.viewOnly,
+                           role = Role.Button) { open = true }
                 .semantics {
                     contentDescription = "Isotherm"
                     stateDescription = iso.spoken

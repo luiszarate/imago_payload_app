@@ -31,6 +31,8 @@ std::unique_ptr<PayloadSession> PayloadSession::create(const ConnectionProfile& 
     config.nal_format = IMAGO_NAL_ANNEXB;
     config.gimbal_protocol = static_cast<imago_gimbal_protocol>(profile.gimbalProtocolValue());
     config.wifi_keep_awake = profile.keepWifiAwake;
+    // A second screen: the core refuses every command, so it cannot take the gimbal by mistake.
+    config.view_only = profile.viewOnly;
     // A session by address hears nothing of the aircraft on the payload's link: no map and no
     // flight figures without the stream the ground unit forwards (2026-11-17).
     config.telemetry_port = static_cast<uint16_t>(profile.telemetryPort());

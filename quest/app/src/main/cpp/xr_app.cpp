@@ -532,7 +532,9 @@ void XrApp::updateCards(XrTime time, const XrPosef& head, bool focused, float dt
         card.u0 = k == 0 ? 0.0f : 0.5f;
         card.size = kCardSizeM;
         bool want = false;
-        if (focused && operator_.profile().controllerLabels && spaces[k] != XR_NULL_HANDLE) {
+        // A view-only seat's buttons command nothing: no card says they do.
+        const Profile& profile = operator_.profile();
+        if (focused && profile.controllerLabels && !profile.viewOnly && spaces[k] != XR_NULL_HANDLE) {
             XrSpaceLocation hand{XR_TYPE_SPACE_LOCATION};
             xrLocateSpace(spaces[k], localSpace_, time, &hand);
             if ((hand.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) != 0) {

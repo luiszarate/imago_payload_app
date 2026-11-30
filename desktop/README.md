@@ -115,6 +115,10 @@ display, but Qt Quick then draws in software, without the video layer.
 or `side-by-side`); `--view ir` shows the thermal bar, and with `orus-sim --no-isotherm` the bar
 without its isotherm button.
 
+`--view-only` connects view only this run, as a profile with "View only" on would, without
+changing the profile: no rails, the thermal bar for reading only, the "View only" chip, and the
+core sends nothing to the payload, nor takes the gimbal manager.
+
 `--window-size <width>x<height>` sizes the main window (the screen may cap it). `--open payload`
 opens the range finder chip's Payload panel, and `--open isotherm` (with `--view ir`) the thermal
 bar's web isotherm panel, 1.5 s before the screenshot.

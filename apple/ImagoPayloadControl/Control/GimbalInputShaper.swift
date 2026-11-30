@@ -9,7 +9,8 @@ struct GimbalInputShaper: Codable, Equatable {
     /// Ignore deflections below this, so a resting thumb does not drift the gimbal.
     var deadzone: Float = 0.08
     /// 0 = linear, 1 = fully cubic. Higher values give finer control near the centre.
-    var expo: Float = 0.55
+    /// 0.2: mostly linear, a little finer near the centre (operator, 2026-11-30; it was 0.55).
+    var expo: Float = 0.2
     /// Rate of a D-pad or button: always fully "pressed", so it gets its own, usually lower, speed.
     var digitalYawDps: Float = 20
     var digitalPitchDps: Float = 20
@@ -56,13 +57,26 @@ struct GimbalInputShaper: Codable, Equatable {
     // MARK: Storage
 
     private static let key = "controls.gimbalShaper"
+    /// Set once a stored curve still at the old default (0.55) moved to the new one.
+    private static let curveDefaultKey = "controls.gimbalShaper.curveDefault"
+    private static let oldDefaultExpo: Float = 0.55
     private static let legacyMaxRateKey = "controls.gimbalMaxRateDps"
 
     static func load(from defaults: UserDefaults = .standard) -> GimbalInputShaper {
         if let data = defaults.data(forKey: key),
            let shaper = try? JSONDecoder().decode(GimbalInputShaper.self, from: data) {
-            return shaper
+            guard !defaults.bool(forKey: curveDefaultKey) else { return shaper }
+            // Saved when another setting changed, with the curve left at the old default.
+            var moved = shaper
+            if abs(moved.expo - oldDefaultExpo) < 0.001 {
+                moved.expo = GimbalInputShaper().expo
+                moved.save(to: defaults)
+            }
+            defaults.set(true, forKey: curveDefaultKey)
+            return moved
         }
+        // Nothing saved: the new default from the start, and a curve chosen later stays.
+        defaults.set(true, forKey: curveDefaultKey)
         var shaper = GimbalInputShaper()
         if let legacy = defaults.object(forKey: legacyMaxRateKey) as? Float {
             shaper.maxYawDps = legacy // the single speed setting of the previous version

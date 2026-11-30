@@ -89,11 +89,14 @@ class ConnectionProfileTest {
         assertEquals(500, profile.maxVideoLagMs)
         assertEquals(false, profile.keepWifiAwake)
         assertEquals(0, profile.videoSmoothingMs)
+        assertEquals(ConnectionProfile.GimbalProtocol.MANAGER, profile.gimbalProtocol)
+        assertEquals(false, profile.viewOnly)
     }
 
     @Test
     fun roundTrip() {
-        val profile = ConnectionProfile.herelink.copy(gimbalProtocol = ConnectionProfile.GimbalProtocol.MANAGER)
+        val profile = ConnectionProfile.herelink.copy(gimbalProtocol = ConnectionProfile.GimbalProtocol.ATTITUDE,
+                                                      viewOnly = true)
         assertEquals(profile, AppJson.decodeFromString<ConnectionProfile>(AppJson.encodeToString(profile)))
     }
 }

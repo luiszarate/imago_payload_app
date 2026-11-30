@@ -540,6 +540,59 @@ class HudPainterTest {
     }
 
     @Test
+    fun aViewOnlySeatShowsNoControlsAndSaysSo() {
+        val backend = FakeBackend()
+        connected(backend)
+        backend.state[Hud.GIMBAL_CONTROL] = 2f // the operator's seat holds the gimbal manager
+        backend.state[Hud.RECORDING] = 0f
+        backend.state[Hud.VIEW_ONLY] = 1f
+        val painter = HudPainter(RuntimeEnvironment.getApplication(), null, names, backend, animated = false) {}
+        val w = HudPainter.WIDTH.toFloat()
+        val vw = w / (1 + 2 * Hud.MARGIN_SIDE)
+        val vh = HudPainter.canvasHeight(16f / 9f) / (1 + Hud.MARGIN_TOP + Hud.MARGIN_BOTTOM)
+        fun room(p: Int) = p == Color.rgb(58, 64, 60) || p == Color.rgb(36, 40, 46)
+        val bitmap = render(painter, "view-only.png")
+        // Neither rail: the room's bands show where the camera rail and the gimbal rail were.
+        assertTrue("the camera rail is hidden", room(bitmap.getPixel(60, 200)))
+        assertTrue("the gimbal rail is hidden", room(bitmap.getPixel((vw * Hud.MARGIN_SIDE + vw + 80f).toInt(), (vh * Hud.MARGIN_TOP + 80f).toInt())))
+        assertTrue(painter.aiButton.isEmpty)
+        // The chip says why, first after the log button; the Payload pill (it only sets the
+        // payload) is gone, Controls and VR stay.
+        assertTrue(!painter.viewOnlyChip.isEmpty)
+        assertTrue(painter.viewOnlyChip.left > painter.logButton.right)
+        assertTrue(painter.viewOnlyChip.right < painter.vrButton.left)
+        assertTrue(painter.cameraButton.isEmpty)
+        assertTrue(!painter.controlsButton.isEmpty)
+
+        // Pointing at the picture never tracks, and the range finder's chip opens nothing.
+        backend.state[Hud.CLICK_COUNT] = 1f; backend.state[Hud.CLICK_X] = 0.25f; backend.state[Hud.CLICK_Y] = 0.75f
+        render(painter, "")
+        assertTrue(!painter.lrfChip.isEmpty)
+        press(backend, painter, painter.lrfChip)
+        render(painter, "")
+        assertEquals(false, backend.sheet)
+        assertTrue(backend.commands.toString(), backend.commands.isEmpty())
+
+        // The thermal bar shows its state only: no ISO switch, no Isotherm sheet.
+        backend.state[Hud.VIEW_SOURCE] = 2f
+        backend.state[Hud.ISO_VALID] = 1f; backend.state[Hud.ISO_ON] = 1f; backend.state[Hud.ISO_THRESHOLD_C] = 35f
+        backend.state[Hud.IR_ZOOM] = 2f
+        render(painter, "view-only-ir.png")
+        assertTrue(painter.isoButton.isEmpty)
+        assertTrue(painter.isoMoreButton.isEmpty)
+        assertTrue(backend.commands.isEmpty())
+
+        // An operator's profile: the controls come back, and the chip goes.
+        backend.state[Hud.VIEW_ONLY] = 0f
+        val operator = render(painter, "")
+        assertTrue("the camera rail is back", !room(operator.getPixel(60, 200)))
+        assertTrue(!painter.aiButton.isEmpty)
+        assertTrue(!painter.isoButton.isEmpty)
+        assertTrue(!painter.cameraButton.isEmpty)
+        assertTrue(painter.viewOnlyChip.isEmpty)
+    }
+
+    @Test
     fun aCriticalOrLostRadioLinkIsSaidOnThePicture() {
         val backend = FakeBackend()
         connected(backend)

@@ -142,7 +142,8 @@ private fun PanelScreen(dir: File, initialSelection: Int, enterVr: (Int) -> Unit
         ) {
             Text("ENTER VR", style = AppFont.display(18, 700, if (enabled) Theme.text else Theme.textTertiary))
         }
-        Text("The gimbal can follow your head in VR: A on the right controller, or HEAD on the right rail.",
+        Text(if (current?.viewOnly == true) "View only: in VR the payload is watched, never commanded."
+             else "The gimbal can follow your head in VR: A on the right controller, or HEAD on the right rail.",
             style = AppFont.body(12, 500, Theme.textSecondary))
     }
     // The selected profile's settings.
@@ -209,7 +210,8 @@ private fun ProfileRow(profile: ConnectionProfile, selected: Boolean, onClick: (
         Box(Modifier.size(8.dp).background(if (profile.validationError == null) Theme.ok else Theme.warning, CircleShape))
         Column {
             Text(profile.name, style = AppFont.display(15, 600), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(if (profile.isListen) "Listen (forwarded)" else profile.payloadIP.ifEmpty { "no address" },
+            Text((if (profile.isListen) "Listen (forwarded)" else profile.payloadIP.ifEmpty { "no address" }) +
+                if (profile.viewOnly) " · view only" else "",
                 style = AppFont.body(12, 500, if (selected) Theme.text else Theme.textSecondary), maxLines = 1)
         }
     }
@@ -219,6 +221,11 @@ private fun ProfileRow(profile: ConnectionProfile, selected: Boolean, onClick: (
 private fun ProfileEditor(p: ConnectionProfile, update: (ConnectionProfile) -> Unit) {
     Section("CONNECTION")
     Field("Name", p.name) { update(p.copy(name = it)) }
+    Toggle("View only", "View only: the headset shows the video, the HUD, tracking and detections, and sends nothing " +
+        "to the payload: no gimbal, zoom, camera or tracking control, head tracking stays off, and it never takes the " +
+        "gimbal manager. For a second seat beside the operator's.", p.viewOnly) {
+        update(p.copy(viewOnly = it))
+    }
     Choice("MAVLink", listOf("direct" to "Payload IP", "listen" to "Listen (forwarded)"), p.mavlinkMode.lowercase()) {
         update(p.copy(mavlinkMode = it))
     }
@@ -320,7 +327,7 @@ private fun ProfileEditor(p: ConnectionProfile, update: (ConnectionProfile) -> U
             update(p.copy(controls = controls.copy(deadzone = (it.toFloatOrNull() ?: 0.08f).coerceIn(0f, 0.5f))))
         }
         Field("Expo, 0 (linear) to 1", trim(controls.expo), KeyboardType.Decimal, Modifier.weight(1f)) {
-            update(p.copy(controls = controls.copy(expo = (it.toFloatOrNull() ?: 0.55f).coerceIn(0f, 1f))))
+            update(p.copy(controls = controls.copy(expo = (it.toFloatOrNull() ?: ControlSettings().expo).coerceIn(0f, 1f))))
         }
     }
     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {

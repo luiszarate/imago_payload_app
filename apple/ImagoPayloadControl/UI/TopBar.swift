@@ -9,6 +9,9 @@ struct TopBar: View {
                 .padding(.trailing, 4)
             if model.isConnected {
                 linkPill
+                if model.viewOnly {
+                    StatusChip(text: "View only", systemImage: "eye", color: Theme.text)
+                }
                 if model.radio.level != .unknown {
                     RadioChip(radio: model.radio)
                 }
@@ -202,6 +205,7 @@ private struct RangeFinderChip: View {
                        color: model.camera.laserRangeMeters == nil ? Theme.textTertiary : Theme.textSecondary)
         }
         .buttonStyle(PressScaleStyle())
+        .disabled(model.viewOnly) // its panel only sets things
         .popover(isPresented: $open, arrowEdge: .top) {
             PayloadPanel()
                 .presentationCompactAdaptation(.popover)

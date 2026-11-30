@@ -66,11 +66,47 @@ TEST_CASE("shaper: fields by name are clamped and persisted") {
     CHECK(GimbalInputShaper::load(settings) == shaper);
 }
 
+TEST_CASE("shaper: a curve saved at the old default moves to the new one, once") {
+    CHECK(GimbalInputShaper().expo == doctest::Approx(0.2f)); // operator, 2026-11-30
+    QTemporaryDir dir;
+    QSettings settings(dir.filePath(QStringLiteral("s.ini")), QSettings::IniFormat);
+    // Saved by an earlier version when the pan speed changed, the curve left at 0.55.
+    GimbalInputShaper old;
+    old.expo = 0.55f;
+    old.maxYawDps = 80.0f;
+    old.save(settings);
+    const GimbalInputShaper moved = GimbalInputShaper::load(settings);
+    CHECK(moved.expo == doctest::Approx(0.2f));
+    CHECK(moved.maxYawDps == doctest::Approx(80.0f)); // the rest stays
+    CHECK(GimbalInputShaper::load(settings) == moved); // saved
+    // Set to 0.55 afterwards on purpose: it stays.
+    GimbalInputShaper chosen = moved;
+    chosen.expo = 0.55f;
+    chosen.save(settings);
+    CHECK(GimbalInputShaper::load(settings).expo == doctest::Approx(0.55f));
+}
+
+TEST_CASE("shaper: another curve is never moved, and a fresh install has nothing to move") {
+    QTemporaryDir dir;
+    QSettings settings(dir.filePath(QStringLiteral("s.ini")), QSettings::IniFormat);
+    GimbalInputShaper own;
+    own.expo = 0.7f;
+    own.save(settings);
+    CHECK(GimbalInputShaper::load(settings).expo == doctest::Approx(0.7f));
+
+    QSettings fresh(dir.filePath(QStringLiteral("fresh.ini")), QSettings::IniFormat);
+    CHECK(GimbalInputShaper::load(fresh) == GimbalInputShaper());
+    GimbalInputShaper later;
+    later.expo = 0.55f;
+    later.save(fresh);
+    CHECK(GimbalInputShaper::load(fresh).expo == doctest::Approx(0.55f));
+}
+
 TEST_CASE("profile: JSON matches the mobile apps") {
     const QByteArray json = R"({"id":"A1","name":"Field","mavlinkMode":"listen","payloadIP":"",
         "mavlinkPort":14566,"localPort":14550,"videoURL":"rtsp://192.168.43.1:8554/fpv_stream",
         "videoTransport":"tcp","gimbalProtocol":"manager","setStandardRCMode":true,
-        "maxVideoLagMs":300,"keepWifiAwake":true,"videoSmoothingMs":100,"future":1})";
+        "maxVideoLagMs":300,"keepWifiAwake":true,"videoSmoothingMs":100,"viewOnly":true,"future":1})";
     const ConnectionProfile p = ConnectionProfile::fromJson(QJsonDocument::fromJson(json).object());
     CHECK(p.id == QStringLiteral("A1"));
     CHECK(p.mavlinkMode == ConnectionProfile::MavlinkMode::Listen);
@@ -80,6 +116,7 @@ TEST_CASE("profile: JSON matches the mobile apps") {
     CHECK(p.maxVideoLagMs == 300);
     CHECK(p.keepWifiAwake);
     CHECK(p.videoSmoothingMs == 100);
+    CHECK(p.viewOnly);
     CHECK(p.validationError().isEmpty());
     CHECK(ConnectionProfile::fromJson(p.toJson()) == p);
 }
@@ -92,6 +129,53 @@ TEST_CASE("profile: missing and unknown values take the defaults") {
     // The first version's key stalled the Herelink and is ignored on purpose.
     CHECK_FALSE(p.keepWifiAwake);
     CHECK(p.videoSmoothingMs == 0);
+    // The gimbal manager since 2026-11-30, and a profile that commands.
+    CHECK(p.gimbalProtocol == ConnectionProfile::GimbalProtocol::Manager);
+    CHECK_FALSE(p.viewOnly);
+}
+
+TEST_CASE("profile: built-in profiles use the gimbal manager, the simulator direct") {
+    CHECK(ConnectionProfile::make(QStringLiteral("New")).gimbalProtocol == ConnectionProfile::GimbalProtocol::Manager);
+    CHECK(ConnectionProfile::herelink().gimbalProtocol == ConnectionProfile::GimbalProtocol::Manager);
+    CHECK(ConnectionProfile::direct().gimbalProtocol == ConnectionProfile::GimbalProtocol::Manager);
+    // orus-sim has a gimbal manager only with --autopilot.
+    CHECK(ConnectionProfile::simulator().gimbalProtocol == ConnectionProfile::GimbalProtocol::Attitude);
+    CHECK_FALSE(ConnectionProfile::herelink().viewOnly);
+}
+
+TEST_CASE("profile store: saved direct profiles move to the gimbal manager once") {
+    QTemporaryDir dir;
+    QSettings settings(dir.filePath(QStringLiteral("s.ini")), QSettings::IniFormat);
+    // As an earlier version saved them: direct by default, also on the simulator.
+    ConnectionProfile field = ConnectionProfile::herelink();
+    field.gimbalProtocol = ConnectionProfile::GimbalProtocol::Attitude;
+    ConnectionProfile mount = ConnectionProfile::direct();
+    mount.gimbalProtocol = ConnectionProfile::GimbalProtocol::MountControl;
+    const ConnectionProfile sim = ConnectionProfile::simulator();
+    ProfileStore(settings).save({field, mount, sim});
+
+    ProfileStore store(settings);
+    QList<ConnectionProfile> profiles = store.load();
+    REQUIRE(profiles.size() == 3);
+    CHECK(profiles[0].gimbalProtocol == ConnectionProfile::GimbalProtocol::Manager);
+    CHECK(profiles[1].gimbalProtocol == ConnectionProfile::GimbalProtocol::MountControl); // stays
+    CHECK(profiles[2].gimbalProtocol == ConnectionProfile::GimbalProtocol::Attitude);     // loopback
+    CHECK(ProfileStore(settings).load() == profiles); // saved
+
+    // Set to direct afterwards: it stays.
+    profiles[0].gimbalProtocol = ConnectionProfile::GimbalProtocol::Attitude;
+    store.save(profiles);
+    CHECK(store.load()[0].gimbalProtocol == ConnectionProfile::GimbalProtocol::Attitude);
+}
+
+TEST_CASE("profile store: a first launch has nothing to move") {
+    QTemporaryDir dir;
+    QSettings settings(dir.filePath(QStringLiteral("s.ini")), QSettings::IniFormat);
+    ProfileStore store(settings);
+    QList<ConnectionProfile> profiles = store.load(); // the built-in ones
+    profiles[0].gimbalProtocol = ConnectionProfile::GimbalProtocol::Attitude;
+    store.save(profiles);
+    CHECK(store.load()[0].gimbalProtocol == ConnectionProfile::GimbalProtocol::Attitude);
 }
 
 TEST_CASE("profile: validation") {

@@ -14,6 +14,8 @@ ApplicationWindow {
     readonly property bool instrumentRow: !compact
     readonly property real bottomMargin: compact ? 0 : 6
     readonly property bool pageOpen: App.showSettings || App.showConnections
+    // A view-only profile shows no controls: the picture and its instruments only.
+    readonly property bool railsShown: !App.viewOnly
 
     width: 1280
     height: 800
@@ -35,7 +37,7 @@ ApplicationWindow {
     // report 2026-10-15). With the setting on, the picture fits right of the rail instead: a
     // little smaller, never covered. Clicks, AI boxes and the reticle follow, because the overlay
     // takes the same inset and the picture's rect inside it.
-    readonly property real videoInset: App.isConnected && App.videoClearOfCameraRail
+    readonly property real videoInset: App.isConnected && App.videoClearOfCameraRail && window.railsShown
                                        ? controls.anchors.leftMargin + cameraRail.x + cameraRail.width + 8 : 0
 
     VideoOutput {
@@ -79,12 +81,14 @@ ApplicationWindow {
 
         CameraRail {
             id: cameraRail
+            visible: window.railsShown
             anchors.left: parent.left
             anchors.verticalCenter: parent.verticalCenter
             compact: window.compact
         }
         GimbalRail {
             id: gimbalRail
+            visible: window.railsShown
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
             compact: window.compact
@@ -118,7 +122,7 @@ ApplicationWindow {
         // Left of the map's card on its baseline; above the card where the camera rail leaves
         // too little room beside it (a narrow window).
         AircraftPanel {
-            readonly property real room: mapCard.x - 10 - (cameraRail.x + cameraRail.width + 10)
+            readonly property real room: mapCard.x - 10 - (cameraRail.visible ? cameraRail.x + cameraRail.width + 10 : 0)
             readonly property bool beside: room >= 120
             visible: window.instrumentRow && App.aircraft.length > 0
             width: beside ? Math.min(implicitWidth, room) : implicitWidth
@@ -132,10 +136,15 @@ ApplicationWindow {
         // window). On the indicator's baseline.
         ThermalBar {
             id: thermalBar
-            readonly property bool besideRail: gimbalRail.y + gimbalRail.height > parent.height - height - 8
+            readonly property bool besideRail: gimbalRail.visible
+                                               && gimbalRail.y + gimbalRail.height > parent.height - height - 8
             visible: App.showsThermalBar
+            // A view-only profile reads the bar (palette, scale, zoom, ISO) but cannot operate it.
+            enabled: !App.viewOnly
             compact: window.compact
-            anchors.left: attitude.visible ? attitude.right : (window.instrumentRow ? mapCard.right : cameraRail.right)
+            anchors.left: attitude.visible ? attitude.right
+                          : window.instrumentRow ? mapCard.right
+                          : cameraRail.visible ? cameraRail.right : parent.left
             anchors.right: besideRail ? gimbalRail.left : parent.right
             anchors.bottom: parent.bottom
             anchors.leftMargin: 10
@@ -149,10 +158,11 @@ ApplicationWindow {
         Column {
             id: mapCorner
             visible: !window.instrumentRow
-            readonly property real roomLeft: (attitude.visible ? attitude.x + attitude.width : cameraRail.x + cameraRail.width) + 10
-            readonly property real room: gimbalRail.x - 10 - roomLeft
-            anchors.right: gimbalRail.left
-            anchors.rightMargin: 10
+            readonly property real roomLeft: (attitude.visible ? attitude.x + attitude.width
+                                              : cameraRail.visible ? cameraRail.x + cameraRail.width : 0) + 10
+            readonly property real room: (gimbalRail.visible ? gimbalRail.x - 10 : parent.width) - roomLeft
+            anchors.right: gimbalRail.visible ? gimbalRail.left : parent.right
+            anchors.rightMargin: gimbalRail.visible ? 10 : 0
             anchors.bottom: thermalBar.visible ? thermalBar.top : parent.bottom
             anchors.bottomMargin: thermalBar.visible ? 8 : window.bottomMargin
             spacing: 8

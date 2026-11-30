@@ -92,8 +92,13 @@ struct ProfileEditor: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Name") {
+                Section {
                     TextField("Name", text: $draft.name)
+                    Toggle("View only", isOn: $draft.viewOnly)
+                } header: {
+                    Text("Name")
+                } footer: {
+                    Text("View only: this device shows the video, the HUD, tracking and detections, and sends nothing to the payload: no gimbal, zoom, camera or tracking control, and it never takes the gimbal manager. For a second screen beside the operator's.")
                 }
 
                 Section {

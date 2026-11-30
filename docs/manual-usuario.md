@@ -85,6 +85,7 @@ Campos de un perfil:
 | Campo | Qué es |
 | --- | --- |
 | **Name** | Nombre a mostrar |
+| **View only** | Solo visor: el equipo muestra el video, el HUD, el tracking y las detecciones, y no manda nada al payload (ver abajo). Apagado por defecto |
 | **Payload (MAVLink)** › modo | **Payload IP**: la app envía a la IP de la Orus L (recomendado, menor latencia). **Listen (forwarded)**: la app escucha el MAVLink que reenvía Herelink (puerto 14550) |
 | **Payload IP**, **MAVLink port** | IP de la Orus L y su puerto (14566) |
 | **Listen port** | Solo en modo escucha (0 = 14550) |
@@ -93,11 +94,23 @@ Campos de un perfil:
 | **Transport** | **Auto** (UDP; pasa a TCP solo si UDP nunca entregó nada en la conexión: dos intentos seguidos sin paquetes), **UDP** o **TCP**. Una vez que UDP funcionó, un corte posterior se espera y se reconecta por UDP: TCP sobre un enlace con pérdidas convierte cada pérdida en retraso. Si el primer intento UDP no recibe nada, el segundo intenta abrir el paso por un router con NAT (ver "Video: no RTP over UDP, opening the NAT" en problemas frecuentes); en **UDP** lo sigue haciendo en cada reconexión y nunca pasa a TCP |
 | **Resync when behind** | Si el video se queda atrasado ese tiempo (300 ms, 500 ms, 1 s) durante 2 s, la app reinicia el stream para volver a vivo. **Never** lo desactiva |
 | **Smoothing** | Muestra a su ritmo los cuadros que llegan en ráfagas, a cambio de hasta ese retraso (50–200 ms). **Off** = mínima latencia |
-| **Advanced** › **Gimbal commands** | **Gimbal v2 (direct)** (normal), **Mount control** (protocolo antiguo), **Autopilot gimbal manager** (el gimbal se mueve a través de PX4) |
+| **Advanced** › **Gimbal commands** | **Autopilot gimbal manager** (el gimbal se mueve a través de PX4; la app pide el control al conectar; **predeterminado** desde el 2026-11-30), **Gimbal v2 (direct)** (directo al gimbal, sin autopiloto de por medio), **Mount control** (protocolo antiguo). Al abrir la versión nueva, los perfiles que estaban en *Gimbal v2 (direct)* (el predeterminado anterior) pasan una sola vez a *Autopilot gimbal manager*; si se vuelve a elegir *direct*, se respeta. El perfil del simulador en el mismo equipo sigue en *direct* |
 | **Set RC mode to standard** | Pone el RC de la Orus L en modo estándar al conectar |
 | **Keep Wi-Fi awake (experimental)** | Envía un paquete diminuto 30 veces por segundo para que el Wi-Fi de la tablet no dormite y entregue video a saltos. Apagarlo si el video se congela |
 
 Los cambios se aplican la próxima vez que se conecta.
+
+**Solo visor (View only).** Para una segunda pantalla junto a la del operador (otra tablet, la
+PC o el visor VR): con **View only** encendido en el perfil, el equipo ve todo lo que ve el
+operador (video, actitud, mapa, cifras del avión, enlace de radio, tracking y detecciones, la
+escala térmica) pero no puede mover nada: no aparecen los rieles de cámara y gimbal ni el
+joystick, la barra térmica se ve pero no responde, tocar la imagen no inicia un tracking, el
+gamepad no manda nada y la app nunca pide el control del gimbal manager. Arriba dice **View
+only**. En **Settings** los ajustes del payload se cambian por una nota; en **Media** se puede
+descargar pero no borrar. Aunque se tocara algo, el core no envía ningún comando en este modo.
+En la PC, `--view-only` en la línea de comandos hace lo mismo solo para esa ejecución. En el
+visor VR no aparecen los rieles, la píldora **PAYLOAD** ni los botones de la barra térmica, el
+head tracking no arranca y los controles solo despejan la vista y colocan la pantalla.
 
 ### Conectar y desconectar
 
@@ -853,7 +866,8 @@ arrastra; actúa al momento, y al soltar queda guardado en el perfil.
   con el zoom actual. Para seguir un punto con mucho zoom, subirlo (80-100 %): a 20× deja el
   fondo del stick en 3-5 °/s. En el vuelo del 2026-11-13, con 50 %, a 16-30× el stick mandaba
   entre 2 y 7 °/s, es decir, el campo de visión entero por segundo.
-- **Curve**: 0 % lineal; hacia 100 % el centro del stick es más fino.
+- **Curve**: 0 % lineal; hacia 100 % el centro del stick es más fino. Predeterminada en 20 %
+  desde el 2026-11-30 (era 55 %); una curva guardada que seguía en 55 % pasa una vez a 20 %.
 - **Fine aim below**: hasta qué velocidad los movimientos van por ángulos (suaves y exactos);
   *off* lo apaga. 2 °/s es el mínimo que el gimbal obedece como velocidad; subirlo (por
   ejemplo a 4-6 °/s) hace que más recorrido del stick sea fino. *(Por encima de 2 °/s no está

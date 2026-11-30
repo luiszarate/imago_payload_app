@@ -23,7 +23,13 @@ data class ConnectionProfile(
     /** Empty = use the URL the payload announces over MAVLink. */
     val videoURL: String = "",
     val videoTransport: VideoTransport = VideoTransport.AUTO,
-    val gimbalProtocol: GimbalProtocol = GimbalProtocol.ATTITUDE,
+    /** Through the autopilot's gimbal manager unless the profile says otherwise: the setup
+        flown with PX4 behind a Herelink (operator, 2026-11-30). Profiles saved with the old
+        default, direct, move to it once (ProfileStore.load). */
+    val gimbalProtocol: GimbalProtocol = GimbalProtocol.MANAGER,
+    /** A second screen that only watches: video, HUD, tracking and detections, but the core
+        sends no command (imago_config.view_only) and the controls are not shown. */
+    val viewOnly: Boolean = false,
     /** Sends RC_MODE = standard when the link comes up. Off until confirmed on the firmware. */
     val setStandardRCMode: Boolean = false,
     /** Restart the video when it stays this far behind live (a queue upstream). 0 = never. */
@@ -104,7 +110,26 @@ data class ConnectionProfile(
             name = "orus-sim (emulator host)",
             payloadIP = "10.0.2.2",
             localPort = 14567,
+            gimbalProtocol = GimbalProtocol.ATTITUDE, // orus-sim has a gimbal manager only with --autopilot
         )
+
+        /** Addresses of orus-sim on this device or, from the emulator, on its host. */
+        private val simulatorHosts = setOf("127.0.0.1", "10.0.2.2")
+
+        /**
+         * Direct was the default until 2026-11-30, so a saved "direct" was almost never chosen:
+         * it becomes the gimbal manager (once, ProfileStore.load). A simulator on this device or
+         * the emulator's host keeps direct.
+         */
+        fun movedToGimbalManager(profiles: List<ConnectionProfile>): List<ConnectionProfile> =
+            profiles.map { profile ->
+                if (profile.gimbalProtocol == GimbalProtocol.ATTITUDE &&
+                    profile.payloadIP.trim() !in simulatorHosts) {
+                    profile.copy(gimbalProtocol = GimbalProtocol.MANAGER)
+                } else {
+                    profile
+                }
+            }
 
         fun isIPv4(text: String): Boolean {
             val parts = text.trim().split(".")
@@ -125,9 +150,20 @@ val AppJson = Json {
 /** Saved profiles, persisted in SharedPreferences as JSON. */
 class ProfileStore(private val prefs: SharedPreferences) {
     fun load(): List<ConnectionProfile> {
-        val json = prefs.getString(PROFILES_KEY, null) ?: return defaults()
-        return runCatching { AppJson.decodeFromString<List<ConnectionProfile>>(json) }
-            .getOrNull()?.takeIf { it.isNotEmpty() } ?: defaults()
+        val profiles = prefs.getString(PROFILES_KEY, null)
+            ?.let { runCatching { AppJson.decodeFromString<List<ConnectionProfile>>(it) }.getOrNull() }
+            ?.takeIf { it.isNotEmpty() }
+            ?: return defaults().also {
+                // Nothing saved yet: these defaults are already the new ones, and a "direct"
+                // chosen from here on must not be moved on a later launch.
+                prefs.edit { putBoolean(MANAGER_DEFAULT_KEY, true) }
+            }
+        if (prefs.getBoolean(MANAGER_DEFAULT_KEY, false)) return profiles
+        // Once: a profile set to direct afterwards stays.
+        val moved = ConnectionProfile.movedToGimbalManager(profiles)
+        save(moved)
+        prefs.edit { putBoolean(MANAGER_DEFAULT_KEY, true) }
+        return moved
     }
 
     fun save(profiles: List<ConnectionProfile>) {
@@ -144,5 +180,7 @@ class ProfileStore(private val prefs: SharedPreferences) {
     private companion object {
         const val PROFILES_KEY = "connectionProfiles.v1"
         const val SELECTED_KEY = "connectionProfiles.selected"
+        /** Set once the saved profiles moved from direct gimbal commands to the gimbal manager. */
+        const val MANAGER_DEFAULT_KEY = "connectionProfiles.gimbalManagerDefault"
     }
 }

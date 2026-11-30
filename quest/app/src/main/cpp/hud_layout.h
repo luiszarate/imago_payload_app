@@ -130,7 +130,9 @@ enum Index : int {
     kIrZoom = 108,
     kIsoRange = 109,
     kWebFailed = 110,
-    kDetections = 111,
+    // A view-only profile is connected: the core sends nothing, the controls are not shown.
+    kViewOnly = 111,
+    kDetections = 112,
 };
 
 // The interface is larger than the picture: rails at both sides, a bar above and one below.
