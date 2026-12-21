@@ -182,7 +182,20 @@ mavlink_command_long_t requestFieldOfView(const Targets& t, uint8_t cameraId);
 mavlink_command_long_t setDataInterval(const Targets& t, uint32_t indexOrMessageId,
                                        uint32_t intervalMs);
 
-// flags must be the latest GIMBAL_DEVICE_ATTITUDE_STATUS flags so the gimbal keeps its mode.
+// Gimbal modes as GIMBAL_DEVICE_SET_ATTITUDE flags. From payload software v307.54 every
+// setpoint's flags set the gimbal's mode and GB_MODE must not be used (Gremsy's command list
+// v2.1.0, 2026-11-09; example gimbal_set_mode.cpp): YAW_LOCK lock, none follow, RETRACT off
+// (motors down), bit 14 mapping, NEUTRAL a reset (a pulse: set, then cleared).
+inline constexpr uint16_t kGimbalFlagMapping = 0x4000;
+inline constexpr uint16_t kGimbalModeFlags = GIMBAL_DEVICE_FLAGS_RETRACT | GIMBAL_DEVICE_FLAGS_NEUTRAL |
+                                             GIMBAL_DEVICE_FLAGS_YAW_LOCK | kGimbalFlagMapping;
+// current with its mode bits replaced by those of mode, as Gremsy's examples build them: off and
+// mapping keep the lock bit, so leaving them returns to lock or follow; a reset (home) adds
+// NEUTRAL to lock or follow, motors on, out of mapping.
+uint16_t gimbalModeFlags(uint16_t current, imago_gimbal_mode mode);
+
+// flags: the gimbal's mode as the session holds it (gimbalModeFlags), since the gimbal takes
+// its mode from every setpoint.
 mavlink_gimbal_device_set_attitude_t gimbalRate(const Targets& t, uint16_t flags, float pitchDps,
                                                 float yawDps);
 mavlink_gimbal_device_set_attitude_t gimbalAngle(const Targets& t, uint16_t flags, float pitchDeg,

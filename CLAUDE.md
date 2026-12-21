@@ -30,7 +30,9 @@ native). Start with `README.md` and `docs/manual-programador.md`.
 4. **Gremsy's PayloadSdk is GPLv3: never copy its code.** Use it only to learn the protocol and
    describe it in our own words.
 5. Hot paths (video frame → decoder → screen, joystick/gamepad → UDP) never wait for the main
-   thread and never queue.
+   thread and never queue. The one exception is the view buffer of a view-only session
+   (`imago_config.video_buffer_ms`): a screen that only watches trades up to 1 s for a steady
+   picture; a session that steers never gets it.
 6. **Video reception policy is shared.** Stall patience, the UDP/TCP fallback and the lag guard
    live in `core/src/video/video_receiver.cpp` and reach every app; a field finding about video
    goes to `docs/protocol/orus-l.md` with its date, and a bench reproduction to `orus-sim`

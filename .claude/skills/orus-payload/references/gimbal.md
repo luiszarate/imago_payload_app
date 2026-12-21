@@ -12,8 +12,9 @@ Facts with logs and dates: `docs/protocol/orus-l.md` §"Recentre…", §"Gimbal 
 | 1 | `IMAGO_GIMBAL_PROTOCOL_V1` | `DO_MOUNT_CONTROL` (205) | Orus L denies/ignores angles: no fine aim, head tracking faults `NO_ANGLES` |
 | 2 | `IMAGO_GIMBAL_PROTOCOL_MANAGER` | `GIMBAL_MANAGER_SET_ATTITUDE` (282) to PX4 | `imago-cli proto 3`; needs primary control |
 
-Zoom, photo, video, `GB_MODE`, recentre and tracking always go to the Orus L directly, in
-every protocol.
+Zoom, photo, video and tracking always go to the Orus L directly, in every protocol. The
+gimbal mode and the recentre (software v307.54: setpoint flags) go through PX4's manager while
+this app holds it, otherwise to the gimbal directly.
 
 ## Physical limits and frames
 
@@ -56,14 +57,23 @@ every protocol.
 - Starting angles from the reported attitude right after a fast rate pulls the gimbal back
   (it coasts, the report lags): stop first and wait for the attitude to settle.
 
-## Recentre and `GB_MODE`
+## Gimbal mode, recentre and `GB_MODE`
 
-- "Center" = `IMAGO_GIMBAL_MODE_RESET` = `GB_MODE` 4, every protocol, sent **once**.
-  Accepted when the gimbal reports `NEUTRAL` (~0.3 s) or sits within 3° pitch / 5° yaw of the
-  nose (`Session::checkRecentre`, `CommandManager::complete`), because the ack comes ~2 s
-  late after the payload re-sends its whole parameter list.
-- Other `GB_MODE` values wait 3 s before a resend (`kGimbalModeAckWaitNs`, `minWaitNs`) and
-  are excluded from the measured RTT.
+- Payload software v307.54+ (command list v2.1.0): the mode is in the `flags` of **every**
+  `GIMBAL_DEVICE_SET_ATTITUDE` (lock `YAW_LOCK`, follow none, off `RETRACT` and mapping `0x4000` both
+  keeping the lock bit, reset = `NEUTRAL` pulse out of mapping); `GB_MODE` must not be used. No ack: the gimbal's
+  status flags settle it. `orus::gimbalModeFlags` builds them; `GimbalModeChange`
+  (`session/gimbal_mode.*`, pure) resends every 0.5 s, sends `GB_MODE` once after 2 s (older
+  software), times out at 6 s; `Session::setGimbalMode` / `serviceGimbalMode`.
+- `Session::setpointFlags()` is what every rate/angle carries: the pending change's mode, else
+  the reported one, **never `NEUTRAL`** (echoed during a centring it resets again). Echoing
+  the reported mode during a change would undo it (the gimbal shows a mode ~0.3 s later).
+- "Center" = `IMAGO_GIMBAL_MODE_RESET`, every protocol, the `NEUTRAL` setpoint **once**, its
+  end (same flags without it) 100 ms later, three times. Accepted when the gimbal reports
+  `NEUTRAL` (~0.3 s) or sits within 3° pitch / 5° yaw of the nose.
+- Any other controller's setpoints (QGroundControl, PX4's own resends: it rewrote our flags to
+  28 with `YAW_LOCK` on 2026-11-09) now change the mode too *(unverified on the updated unit)*.
+- Before v307.54: `GB_MODE` acked 1.7-2.1 s late after re-sending the whole parameter list.
 - After a reset the gimbal returns to its previous mode. In follow, pitch creeps back to
   ~−16° at 0.3°/s; in lock it stays at the nose.
 - Motors-off hang seen once (pitch −88.7°, `YAW_LOCK` flags, ignoring rates): `GB_MODE` 4 →
@@ -143,7 +153,7 @@ manager that obeys only the primary controller).
 
 ## Open questions (do not assume)
 
-Exact floor (1.5-2°/s? whole degrees?), pitch rate sign, what `GB_MODE` 4 does beyond
+Exact floor (1.5-2°/s? whole degrees?), pitch rate sign, how PX4 hands on the v307.54 mode flags, what a reset does beyond
 centring, which setting gives the −16° follow tilt, how fast it follows angles at head speed,
 what it reports at the pan stop, cause of the yaw-frame shift between sessions, whether
 `RC_MODE` = 1 is required for rates.

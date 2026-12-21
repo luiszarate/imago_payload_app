@@ -3,13 +3,16 @@
 #include "platform/clock.h"
 #include "platform/thread.h"
 #include "rtsp/rtsp_url.h"
+#include "session/keep_awake.h"
 #include "util/text.h"
 #include "web/http_client.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -26,6 +29,16 @@ constexpr int kTelemetryDatagramsPerWake = 64;
 // Wi-Fi keep-awake: a datagram this often (the rate at which a moving joystick kept an iPad's
 // radio awake in the field, 2026-10-14).
 constexpr int64_t kKeepAwakePeriodNs = 33 * kNsPerMs;
+// A MAVLink socket that failed is opened again at once, then after waits that double from the
+// first to the longest: a bind that keeps failing (the port taken meanwhile) costs little.
+constexpr int64_t kReopenFirstWaitNs = 250 * kNsPerMs;
+constexpr int64_t kReopenLongestWaitNs = 2 * kNsPerSec;
+// A new socket that fails again within this time has the same cause behind it: the waits go
+// on from where they were instead of starting over, so a socket that opens but does not work
+// cannot make the network thread spin.
+constexpr int64_t kReopenSettledNs = 10 * kNsPerSec;
+// The view buffer's limit in a view-only session (imago_config.video_buffer_ms = 0).
+constexpr uint32_t kViewBufferMs = 1000;
 constexpr int64_t kStreamInfoPeriodNs = 2 * kNsPerSec;
 constexpr int64_t kStatusPeriodNs = 2 * kNsPerSec;
 constexpr uint32_t kManagerStatusPeriodMs = 500;
@@ -57,10 +70,6 @@ constexpr float kTrackingPointSlack = 0.08f;
 // A gimbal that turned this much since a tracking command was steering to the new target.
 constexpr float kTrackingSlewDeg = 2.0f;
 constexpr int kGimbalStopRepeats = 3;
-// GB_MODE: the payload acknowledges 1.7-2.1 s after the set (it reloads its settings and
-// sends the whole list first; ground tests 2026-10-27), so the 500 ms retry sent every
-// change four times.
-constexpr int64_t kGimbalModeAckWaitNs = 3 * kNsPerSec;
 // A recentre is settled by the gimbal itself: the NEUTRAL flag (about 0.3 s after the set) or
 // an attitude this close to the nose.
 constexpr float kRecentrePitchDeg = 3.0f;
@@ -133,6 +142,9 @@ int Session::start() {
     const int64_t now = monotonicNs();
     nextHeartbeatNs_ = now;
     nextKeepAwakeNs_ = now;
+    linkBroken_ = false;
+    reopenedAtNs_ = 0;
+    nextTelemetryReopenNs_ = 0;
     nextStatsRecordNs_ = now + kStatsRecordPeriodNs;
     nextStreamInfoNs_ = now;
     nextStatusNs_ = now;
@@ -201,6 +213,7 @@ void Session::stop() {
     for (const auto& r : commands_.clear()) {
         emitResult(r);
     }
+    dropGimbalModeChange();
 }
 
 // ----------------------------------------------------------------------------------------------
@@ -230,12 +243,14 @@ void Session::networkLoop() {
             const int64_t untilNs = nextKeepAwakeNs_ - monotonicNs();
             timeoutMs = static_cast<int>(std::clamp<int64_t>(untilNs / kNsPerMs, 1, timeoutMs));
         }
-        const int handled = link_.poll(timeoutMs, [this](const mavlink_message_t& msg) {
-            handleMessage(msg, monotonicNs());
-        });
+        const int handled =
+            linkBroken_ ? -1 : link_.poll(timeoutMs, [this](const mavlink_message_t& msg) {
+                handleMessage(msg, monotonicNs());
+            });
         if (handled < 0) {
-            emit(IMAGO_EVENT_LINK_DOWN, 0, 0, IMAGO_ERR_SOCKET, "MAVLink socket error");
-            break;
+            // The thread used to end here, and the session with it. Everything below keeps
+            // running meanwhile: sends fail and commands time out, as with a link that is down.
+            recoverLink(monotonicNs(), timeoutMs);
         }
         drainTelemetry();
 
@@ -249,7 +264,10 @@ void Session::networkLoop() {
             nextStatsRecordNs_ = now + kStatsRecordPeriodNs;
         }
         if (config_.wifi_keep_awake && now >= nextKeepAwakeNs_) {
-            link_.sendKeepAwake(config_.wifi_keep_awake_port);
+            link_.sendKeepAwake(
+                keepAwakeTarget(payloadIp_.empty(), link_.peer(),
+                                keepAwakeVideoHost_.load(std::memory_order_relaxed),
+                                config_.wifi_keep_awake_port));
             // Keeps the period despite late wake-ups, without catching up a backlog.
             nextKeepAwakeNs_ = std::max(nextKeepAwakeNs_ + kKeepAwakePeriodNs, now);
         }
@@ -273,6 +291,7 @@ void Session::networkLoop() {
         }
 
         serviceHeadTracking(now);
+        serviceGimbalMode(now);
         serviceGimbalRate(now);
         serviceZoomTarget(now);
         watchZoom(now);
@@ -315,10 +334,18 @@ void Session::drainTelemetry() {
     uint8_t datagram[2048];
     for (int k = 0; k < kTelemetryDatagramsPerWake; ++k) {
         const long size = telemetrySocket_.receive(datagram, sizeof(datagram), nullptr);
-        if (size <= 0) {
-            return; // nothing pending, or an error: tried again at the next wake-up
+        if (size == 0) {
+            return; // nothing pending
         }
         const int64_t nowNs = monotonicNs();
+        if (size < 0) {
+            // As with the link's socket (recoverLink): a new one, at most this often.
+            if (nowNs >= nextTelemetryReopenNs_) {
+                nextTelemetryReopenNs_ = nowNs + kReopenLongestWaitNs;
+                openTelemetryPort();
+            }
+            return;
+        }
         for (long i = 0; i < size; ++i) {
             mavlink_message_t message;
             mavlink_status_t status;
@@ -425,7 +452,7 @@ void Session::handleMessage(const mavlink_message_t& msg, int64_t nowNs) {
     std::vector<PayloadModel::Notice> notices;
     model_.handle(msg, nowNs, notices);
     if (msg.msgid == MAVLINK_MSG_ID_GIMBAL_DEVICE_ATTITUDE_STATUS && model_.isPayloadSender(msg)) {
-        checkRecentre(nowNs);
+        serviceGimbalMode(nowNs);
     }
     for (const auto& n : notices) {
         switch (n.kind) {
@@ -463,12 +490,48 @@ void Session::onLinkUp(int64_t nowNs) {
     nextGimbalPageNs_ = nowNs;
 }
 
-void Session::onLinkDown() {
+void Session::recoverLink(int64_t nowNs, int waitMs) {
+    if (!linkBroken_) {
+        // iOS takes the sockets of an app it suspended, and an interface can go away under
+        // the app. The model is told too, so the heartbeat that answers the new socket is a
+        // link up like any other and the state never shows a link that is not there.
+        linkBroken_ = true;
+        const bool again = reopenedAtNs_ != 0 && nowNs - reopenedAtNs_ < kReopenSettledNs;
+        const bool wasUp = model_.dropLink();
+        if (again) {
+            nextReopenNs_ = nowNs + reopenWaitNs_;
+            reopenWaitNs_ = std::min(reopenWaitNs_ * 2, kReopenLongestWaitNs);
+        } else {
+            nextReopenNs_ = nowNs; // the first try at once
+            reopenWaitNs_ = kReopenFirstWaitNs;
+        }
+        // One notice for the whole episode, unless the link did come up in between.
+        if (!again || wasUp) {
+            onLinkDown(IMAGO_ERR_SOCKET, "MAVLink socket error");
+        }
+    }
+    if (nowNs >= nextReopenNs_) {
+        std::string error;
+        if (link_.reopen(&error)) {
+            linkBroken_ = false;
+            reopenedAtNs_ = nowNs;
+            nextHeartbeatNs_ = nowNs; // the payload answers the sender of the last heartbeat
+            return;
+        }
+        nextReopenNs_ = nowNs + reopenWaitNs_;
+        reopenWaitNs_ = std::min(reopenWaitNs_ * 2, kReopenLongestWaitNs);
+    }
+    // No socket to wait on: keep the loop's pace instead of spinning.
+    std::this_thread::sleep_for(std::chrono::milliseconds(waitMs));
+}
+
+void Session::onLinkDown(int32_t error, const char* text) {
     clearTrackingExpectation(); // the tracker's state is unknown from here on
-    emit(IMAGO_EVENT_LINK_DOWN, 0, 0, 0, nullptr);
+    emit(IMAGO_EVENT_LINK_DOWN, 0, 0, error, text);
     for (const auto& r : commands_.clear()) {
         emitResult(r);
     }
+    dropGimbalModeChange();
 }
 
 void Session::sendDataIntervals() {
@@ -524,13 +587,8 @@ void Session::emit(imago_event_type type, uint32_t requestId, uint32_t code, int
 }
 
 void Session::emitResult(const CommandManager::Result& r) {
-    {
-        std::lock_guard lock(recentreMutex_);
-        if (r.requestId == recentreRequest_) {
-            recentreRequest_ = 0;
-        }
-    }
-    // GB_MODE is slow by design (kGimbalModeAckWaitNs): it says nothing about the link.
+    // A gimbal mode is settled by the gimbal's status, not by an answer: it says nothing about
+    // the link.
     const bool slowParam = r.isParam && r.paramId == orus::param::kGimbalMode;
     if (r.result != IMAGO_RESULT_TIMEOUT && !slowParam) {
         std::lock_guard lock(metricsMutex_);
@@ -582,6 +640,10 @@ void Session::recordStats(int64_t nowNs) {
         {"vid_lag_ms", st.video_lag_ms},
         {"vid_jitter", st.video_jitter_ms},
         {"vid_lost", static_cast<float>(st.video_packets_lost)},
+        {"vid_late", static_cast<float>(st.video_packets_late)},
+        {"vid_bad", static_cast<float>(st.video_frames_corrupt)},
+        {"vid_buf_ms", st.video_buffer_delay_ms},
+        {"vid_key_ms", st.video_keyframe_interval_ms},
         {"vid_decode", st.latency_decode_ms},
         {"vid_shown", st.latency_present_ms},
         {"cmd_rtt_ms", st.command_rtt_ms_avg},
@@ -687,6 +749,11 @@ void Session::ensureVideoReceiver() {
         VideoReceiver::LagGuard{config_.video_resync_on_lag,
                                 static_cast<int64_t>(config_.video_max_lag_ms) * kNsPerMs});
     video_->setSmoothing(static_cast<int64_t>(config_.video_smoothing_ms) * kNsPerMs);
+    // A screen that only watches trades delay for a steady picture (flights of 2026-12-01:
+    // holds of ~420 ms about twice a second on the Wi-Fi hop); one that steers never does.
+    const uint32_t bufferMs = config_.video_buffer_ms != 0 ? config_.video_buffer_ms
+                                                           : (config_.view_only ? kViewBufferMs : 0);
+    video_->setBuffer(static_cast<int64_t>(bufferMs) * kNsPerMs);
 }
 
 int Session::startVideo(const char* url) {
@@ -698,9 +765,14 @@ int Session::startVideo(const char* url) {
     if (target.empty()) {
         target = announcedUrl_;
     }
-    if (target.empty() || !RtspUrl::parse(target)) {
+    const auto parsed = RtspUrl::parse(target);
+    if (target.empty() || !parsed) {
         return IMAGO_ERR_INVALID_ARG;
     }
+    // Kept after the video stops too: the host stays the nearest hop known. A name is not
+    // resolved for this (0).
+    const auto host = net::Endpoint::parse(parsed->host, parsed->port);
+    keepAwakeVideoHost_.store(host ? host->address : 0, std::memory_order_relaxed);
     ensureVideoReceiver();
     video_->start(target);
     return 0;
@@ -828,10 +900,10 @@ void Session::sendGimbalRate(float pitchDps, float yawDps, int64_t nowNs) {
         link_.send(orus::mountControl(model_.targets(), pitchDps, yawDps, true));
         break;
     case IMAGO_GIMBAL_PROTOCOL_MANAGER:
-        link_.send(orus::gimbalManagerRate(model_.targets(), model_.gimbalFlags(), pitchDps, yawDps));
+        link_.send(orus::gimbalManagerRate(model_.targets(), setpointFlags(), pitchDps, yawDps));
         break;
     default:
-        link_.send(orus::gimbalRate(model_.targets(), model_.gimbalFlags(), pitchDps, yawDps));
+        link_.send(orus::gimbalRate(model_.targets(), setpointFlags(), pitchDps, yawDps));
         break;
     }
     gimbalLastSentNs_ = nowNs;
@@ -949,10 +1021,10 @@ bool Session::serviceFineAim(int64_t nowNs) {
     switch (cmd.kind) {
     case FineAim::Command::Kind::Angle:
         if (protocol == IMAGO_GIMBAL_PROTOCOL_MANAGER) {
-            link_.send(orus::gimbalManagerAngle(model_.targets(), model_.gimbalFlags(), cmd.pitchDeg,
+            link_.send(orus::gimbalManagerAngle(model_.targets(), setpointFlags(), cmd.pitchDeg,
                                                 cmd.yawDeg));
         } else {
-            link_.send(orus::gimbalAngle(model_.targets(), model_.gimbalFlags(), cmd.pitchDeg,
+            link_.send(orus::gimbalAngle(model_.targets(), setpointFlags(), cmd.pitchDeg,
                                          cmd.yawDeg));
         }
         gimbalLastSentNs_ = nowNs;
@@ -971,7 +1043,7 @@ void Session::sendManagerStop() {
     // old angle from fine aim then fought direct commands and the gimbal ran off (2026-11-09).
     // A zero rate as the last word leaves nothing to fight.
     for (int i = 0; i < kGimbalStopRepeats; ++i) {
-        link_.send(orus::gimbalManagerRate(model_.targets(), model_.gimbalFlags(), 0, 0));
+        link_.send(orus::gimbalManagerRate(model_.targets(), setpointFlags(), 0, 0));
     }
 }
 
@@ -1043,9 +1115,9 @@ void Session::applyHeadCommand(const HeadTracking::Command& cmd) {
         gimbalPitchDps_ = gimbalYawDps_ = 0;
         gimbalStopRepeats_ = 0;
         if (gimbalProtocol_.load(std::memory_order_relaxed) == IMAGO_GIMBAL_PROTOCOL_MANAGER) {
-            link_.send(orus::gimbalManagerAngle(model_.targets(), model_.gimbalFlags(), cmd.pitch, cmd.yaw));
+            link_.send(orus::gimbalManagerAngle(model_.targets(), setpointFlags(), cmd.pitch, cmd.yaw));
         } else {
-            link_.send(orus::gimbalAngle(model_.targets(), model_.gimbalFlags(), cmd.pitch, cmd.yaw));
+            link_.send(orus::gimbalAngle(model_.targets(), setpointFlags(), cmd.pitch, cmd.yaw));
         }
         gimbalLastSentNs_ = monotonicNs();
         break;
@@ -1094,12 +1166,12 @@ uint32_t Session::setGimbalAngle(float pitchDeg, float yawDeg) {
         return sendTracked(orus::mountControl(model_.targets(), pitchDeg, yawDeg, false));
     }
     if (gimbalProtocol_.load(std::memory_order_relaxed) == IMAGO_GIMBAL_PROTOCOL_MANAGER) {
-        return link_.send(orus::gimbalManagerAngle(model_.targets(), model_.gimbalFlags(), pitchDeg,
+        return link_.send(orus::gimbalManagerAngle(model_.targets(), setpointFlags(), pitchDeg,
                                                    yawDeg))
                    ? 1u
                    : 0u;
     }
-    return link_.send(orus::gimbalAngle(model_.targets(), model_.gimbalFlags(), pitchDeg, yawDeg))
+    return link_.send(orus::gimbalAngle(model_.targets(), setpointFlags(), pitchDeg, yawDeg))
                ? 1u
                : 0u;
 }
@@ -1120,49 +1192,126 @@ uint32_t Session::takeGimbalControl(bool take) {
 }
 
 uint32_t Session::setGimbalMode(imago_gimbal_mode mode) {
-    if (mode < IMAGO_GIMBAL_MODE_OFF || mode > IMAGO_GIMBAL_MODE_RESET) {
+    if (mode < IMAGO_GIMBAL_MODE_OFF || mode > IMAGO_GIMBAL_MODE_RESET || !running()) {
         return 0;
     }
-    if (mode == IMAGO_GIMBAL_MODE_RESET) {
-        // The payload's own reset in every gimbal protocol. An angle of 0/0 is the identity
-        // quaternion, which the Orus L ignores (flight and ground tests 2026-10-27: 1/1 and
-        // -30/45 through PX4's gimbal manager were obeyed, 0/0 never). GB_MODE 4 centred
-        // pitch and yaw cleanly from -56 to -87 deg pitch, with and without the manager's
-        // control, so the swing of 2026-10-15 was not repeated. Sent once: a lost
-        // acknowledgement must not reset the gimbal again, and the gimbal's status settles it
-        // (checkRecentre).
-        return sendTracked(orus::setCameraParam(model_.targets(), orus::param::kGimbalMode,
-                                                static_cast<uint32_t>(mode)),
-                           0,
-                           [this](uint32_t id) {
-                               std::lock_guard lock(recentreMutex_);
-                               recentreRequest_ = id;
-                           },
-                           kGimbalModeAckWaitNs);
+    // From payload software v307.54 the mode is in the flags of the gimbal's setpoints and
+    // GB_MODE must not be used (Gremsy's command list v2.1.0, 2026-11-09); nothing acknowledges
+    // it, the gimbal's status settles it (serviceGimbalMode). A reset is the payload's own: an
+    // angle of 0/0 is the identity quaternion, which the Orus L ignores (flight and ground tests
+    // 2026-10-27), while its reset centred cleanly from -56 to -87 deg pitch.
+    const int64_t now = monotonicNs();
+    const uint32_t id = commands_.reserveId();
+    uint32_t replaced = 0;
+    {
+        // From what setpoints carry now: a change still pending is the mode to build on.
+        const uint16_t current = setpointFlags();
+        std::lock_guard lock(modeMutex_);
+        replaced = modeChange_.start(id, mode, orus::gimbalModeFlags(current, mode), now);
     }
-    return setCameraParam(orus::param::kGimbalMode, static_cast<uint32_t>(mode));
+    if (replaced != 0) {
+        CommandManager::Result r;
+        r.requestId = replaced;
+        r.isParam = true;
+        r.paramId = std::string(orus::param::kGimbalMode);
+        r.result = IMAGO_RESULT_TIMEOUT;
+        emitResult(r);
+    }
+    sendModeSetpoint(1, mode == IMAGO_GIMBAL_MODE_RESET);
+    return id;
 }
 
-void Session::checkRecentre(int64_t nowNs) {
-    uint32_t id = 0;
+uint16_t Session::setpointFlags() const {
+    const uint16_t status = model_.gimbalFlags();
+    std::optional<uint16_t> held;
     {
-        std::lock_guard lock(recentreMutex_);
-        id = recentreRequest_;
+        std::lock_guard lock(modeMutex_);
+        held = modeChange_.heldModeBits();
     }
-    if (id == 0) {
-        return;
+    uint16_t mode = 0;
+    if (held) {
+        mode = *held;
+    } else if (model_.hasGimbalStatus()) {
+        // Never NEUTRAL: echoed while the gimbal centres, it would reset it again.
+        mode = status & (orus::kGimbalModeFlags & ~GIMBAL_DEVICE_FLAGS_NEUTRAL);
+    } else {
+        // Before the gimbal's first status: the mode the payload manager reports (DEBUG 24).
+        imago_state st;
+        model_.snapshot(monotonicNs(), st);
+        if (st.gimbal_mode >= IMAGO_GIMBAL_MODE_OFF && st.gimbal_mode != IMAGO_GIMBAL_MODE_RESET) {
+            mode = orus::gimbalModeFlags(0, st.gimbal_mode);
+        }
     }
+    return static_cast<uint16_t>((status & ~orus::kGimbalModeFlags) | mode);
+}
+
+void Session::sendModeSetpoint(int times, bool neutral) {
+    const auto t = model_.targets();
+    const auto flags = static_cast<uint16_t>(setpointFlags() | (neutral ? GIMBAL_DEVICE_FLAGS_NEUTRAL : 0));
+    // Through PX4's gimbal manager while this app holds it: no direct commands then
+    // (2026-11-09); PX4 hands the flags on to the gimbal (unverified for the mode bits). PX4
+    // ignores the setpoints of anyone else, so without its control the mode goes to the gimbal
+    // directly, as GB_MODE did (GB_MODE 4 centred it without the manager's control, 2026-10-27).
+    imago_state st;
+    model_.snapshot(monotonicNs(), st);
+    const bool manager = gimbalProtocol_.load(std::memory_order_relaxed) == IMAGO_GIMBAL_PROTOCOL_MANAGER &&
+                         st.gimbal_control_system == config_.system_id &&
+                         st.gimbal_control_component == config_.component_id;
+    for (int i = 0; i < times; ++i) {
+        if (manager) {
+            link_.send(orus::gimbalManagerRate(t, flags, 0, 0));
+        } else {
+            link_.send(orus::gimbalRate(t, flags, 0, 0));
+        }
+    }
+}
+
+void Session::serviceGimbalMode(int64_t nowNs) {
     imago_state st;
     model_.snapshot(nowNs, st);
-    const bool neutral = (model_.gimbalFlags() & GIMBAL_DEVICE_FLAGS_NEUTRAL) != 0;
+    const bool known = model_.hasGimbalStatus();
+    const uint16_t status = model_.gimbalFlags();
     const bool centred = st.gimbal_valid && st.gimbal_yaw_valid &&
                          std::fabs(st.gimbal_pitch_deg) <= kRecentrePitchDeg &&
                          std::fabs(st.gimbal_yaw_deg) <= kRecentreYawDeg;
-    if (!neutral && !centred) {
-        return;
+    GimbalModeChange::Actions a;
+    imago_gimbal_mode mode = IMAGO_GIMBAL_MODE_UNKNOWN;
+    {
+        std::lock_guard lock(modeMutex_);
+        a = modeChange_.update(known, status, centred, nowNs);
+        mode = modeChange_.mode();
     }
-    if (auto r = commands_.complete(id, IMAGO_RESULT_ACCEPTED, nowNs)) {
-        emitResult(*r); // clears recentreRequest_
+    if (a.sends > 0) {
+        sendModeSetpoint(a.sends);
+    }
+    if (a.fallback) {
+        // Software before v307.54 ignores the flags: GB_MODE, once (it answers ~2 s late).
+        link_.send(orus::setCameraParam(model_.targets(), orus::param::kGimbalMode,
+                                        static_cast<uint32_t>(mode)));
+    }
+    if (a.doneId != 0) {
+        CommandManager::Result r;
+        r.requestId = a.doneId;
+        r.isParam = true;
+        r.paramId = std::string(orus::param::kGimbalMode);
+        r.result = a.result;
+        emitResult(r);
+    }
+}
+
+void Session::dropGimbalModeChange() {
+    uint32_t id = 0;
+    {
+        std::lock_guard lock(modeMutex_);
+        id = modeChange_.cancel();
+    }
+    if (id != 0) {
+        CommandManager::Result r;
+        r.requestId = id;
+        r.isParam = true;
+        r.paramId = std::string(orus::param::kGimbalMode);
+        r.result = IMAGO_RESULT_TIMEOUT;
+        emitResult(r);
     }
 }
 
@@ -1434,11 +1583,8 @@ uint32_t Session::setCameraParam(std::string_view id, uint32_t value) {
         noteOwnZoom(0, 0, kZoomRangeCoastNs); // a new mode can move the lens (300x -> 25x)
     }
     if (id == orus::param::kGimbalMode) {
-        if (value == IMAGO_GIMBAL_MODE_RESET) {
-            return setGimbalMode(IMAGO_GIMBAL_MODE_RESET);
-        }
-        return sendTracked(orus::setCameraParam(model_.targets(), id, value), -1, {},
-                           kGimbalModeAckWaitNs);
+        // A settings page writing GB_MODE: the mode goes as setpoint flags (software v307.54).
+        return value <= IMAGO_GIMBAL_MODE_RESET ? setGimbalMode(static_cast<imago_gimbal_mode>(value)) : 0;
     }
     return sendTracked(orus::setCameraParam(model_.targets(), id, value));
 }

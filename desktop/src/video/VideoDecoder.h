@@ -32,8 +32,9 @@ struct AVPacket;
 /// Every decoded picture goes to the sink at once; when several reach it between two screen
 /// refreshes, only the newest is shown.
 ///
-/// With playout smoothing the core asks for some frames to be shown a little later
-/// (display_delay_ns); those wait on a presenter thread until their time and are never skipped.
+/// With playout smoothing or the view buffer the core asks for frames to be shown a little
+/// later (display_delay_ns); those wait on a presenter thread until their time and are never
+/// skipped. Pictures reach the sink in decode order whichever thread hands them over.
 class VideoDecoder {
   public:
     struct Counters {
@@ -92,6 +93,7 @@ class VideoDecoder {
         int64_t decodedNs = 0;
         int64_t displayAtNs = 0;
         uint64_t generation = 0;
+        uint64_t sequence = 0; // decode order, which is display order (no B-frames, low delay)
     };
 
     void decodeLoop();
@@ -135,11 +137,13 @@ class VideoDecoder {
         int64_t displayAtNs = 0;
     };
     std::array<Timing, 64> timings_{};
+    uint64_t decodedSequence_ = 0;
 
-    // Decode thread -> presenter thread (smoothing only)
+    // Decode thread -> presenter thread (smoothing and the view buffer)
     std::mutex presentMu_;
     std::condition_variable presentCv_;
     std::deque<Picture> scheduled_;
+    bool presenting_ = false; // the presenter took a picture and has not shown it yet
     bool presenterStopping_ = false;
     std::thread presentThread_;
 
@@ -149,6 +153,7 @@ class VideoDecoder {
     /// Bumped by reset(): pictures of an older stream are dropped.
     std::atomic<uint64_t> generation_{0};
     uint32_t handedSinceSwap_ = 0;
+    uint64_t shownSequence_ = 0; // guarded by sinkMu_
     int64_t pendingReceiveNs_ = 0;
     int64_t pendingDecodedNs_ = 0;
 

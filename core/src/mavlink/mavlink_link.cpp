@@ -9,33 +9,48 @@ namespace imago {
 
 bool MavlinkLink::open(const net::Endpoint& remote, uint16_t localPort, uint8_t systemId,
                        uint8_t componentId, std::string* error) {
-    close();
-    remote_ = remote;
+    {
+        std::lock_guard lock(txMutex_);
+        remote_ = remote;
+    }
     listenMode_ = remote.address == 0;
+    localPort_ = localPort;
     systemId_ = systemId;
     componentId_ = componentId;
     std::memset(&txStatus_, 0, sizeof(txStatus_));
     std::memset(&rxStatus_, 0, sizeof(rxStatus_));
     std::memset(seqKnown_, 0, sizeof(seqKnown_));
     std::memset(systemSeqKnown_, 0, sizeof(systemSeqKnown_));
-    // MAVLink traffic is light; 256 KiB covers bursts of parameter values.
-    return socket_.open(localPort, 256 * 1024, net::TrafficClass::Control, error);
+    return reopen(error);
 }
 
-void MavlinkLink::close() { socket_.close(); }
+bool MavlinkLink::reopen(std::string* error) {
+    std::unique_lock lock(socketMutex_);
+    // MAVLink traffic is light; 256 KiB covers bursts of parameter values.
+    return socket_.open(localPort_, 256 * 1024, net::TrafficClass::Control, error);
+}
+
+void MavlinkLink::close() {
+    std::unique_lock lock(socketMutex_);
+    socket_.close();
+}
+
+bool MavlinkLink::isOpen() const {
+    std::shared_lock lock(socketMutex_);
+    return socket_.isOpen();
+}
 
 net::Endpoint MavlinkLink::peer() const {
     std::lock_guard lock(txMutex_);
     return remote_;
 }
 
-bool MavlinkLink::sendKeepAwake(uint16_t port) {
-    net::Endpoint to = peer();
+bool MavlinkLink::sendKeepAwake(const net::Endpoint& to) {
     if (!to.valid()) {
         return false;
     }
-    to.port = port != 0 ? port : 9;
     const uint8_t byte = 0;
+    std::shared_lock lock(socketMutex_);
     return socket_.send(to, &byte, 1) == 1;
 }
 
@@ -53,7 +68,11 @@ template <typename Encode> bool MavlinkLink::encodeAndSend(Encode encode) {
         length = mavlink_msg_to_send_buffer(buffer, &message);
         to = remote_;
     }
-    const bool ok = socket_.send(to, buffer, length) == static_cast<long>(length);
+    bool ok = false;
+    {
+        std::shared_lock lock(socketMutex_);
+        ok = socket_.send(to, buffer, length) == static_cast<long>(length);
+    }
     if (ok) {
         txMessages_.fetch_add(1, std::memory_order_relaxed);
         record(buffer, length, message, true);
@@ -136,7 +155,14 @@ bool MavlinkLink::send(const mavlink_gimbal_manager_set_attitude_t& m) {
 }
 
 int MavlinkLink::poll(int timeoutMs, const MessageHandler& handler) {
-    const net::SocketHandle fd = socket_.fd();
+    net::SocketHandle fd = net::kInvalidSocket;
+    {
+        std::shared_lock lock(socketMutex_);
+        fd = socket_.fd();
+    }
+    if (fd == net::kInvalidSocket) {
+        return -1;
+    }
     bool readable = false;
     if (net::waitReadable({&fd, 1}, timeoutMs, {&readable, 1}) < 0) {
         return -1;
@@ -148,7 +174,12 @@ int MavlinkLink::poll(int timeoutMs, const MessageHandler& handler) {
     uint8_t datagram[2048];
     while (true) {
         net::Endpoint from;
-        const long size = socket_.receive(datagram, sizeof(datagram), &from);
+        long size = 0;
+        {
+            // Not across the handler: it sends, and that takes the lock too.
+            std::shared_lock lock(socketMutex_);
+            size = socket_.receive(datagram, sizeof(datagram), &from);
+        }
         if (size < 0) {
             return -1;
         }

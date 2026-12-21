@@ -4,8 +4,10 @@ How the Orus L is controlled over Ethernet. Facts here come from:
 
 - Gremsy's public MAVLink command list:
   https://docs.gremsy.com/payloads/general/gremsy-payload-sdk/mavlink-command-list
-- The behaviour of the official PayloadSdk, branch `payloadsdk_v3` (SDK 3.2.0, Aug 2026):
+- The behaviour of the official PayloadSdk, branch `payloadsdk_v3` (SDK 3.2.0, Aug 2026; read
+  again 2026-12-21 at commit e34e780 of 2026-11-25):
   https://github.com/Gremsy/PayloadSdk/tree/payloadsdk_v3
+- Gremsy's command list v2.1.0 (2026-11-09), `Mavlink_Command_List_v2.1.0.pdf` in that branch.
 
 The SDK is GPLv3. **Do not copy its code into this repository.** This file describes the wire
 protocol in our own words so the core can implement it independently.
@@ -81,7 +83,8 @@ the app showed the super resolution zoom range it read).
 | `TRACK_MODE` | Tracker function | 0 object tracking, 1 AI object detection |
 | `OSD_MODE` | On-screen display | 0 off, 1 debug, 2 status |
 | `RC_MODE` | RC input mode | 0 Gremsy, 1 standard |
-| `GB_MODE` | Gimbal mode | 0 off, 1 lock, 2 follow, 3 mapping, 4 reset |
+| `GB_MODE` | Gimbal mode, **software before v307.54 only** (see "Gimbal mode" below) | 0 off, 1 lock, 2 follow, 3 mapping, 4 reset |
+| `GB_FW_FLAG` | Gimbal "forward flag" (command list v2.1.0) *(meaning unverified: presumably whose setpoints the gimbal obeys)* | 0 autopilot, 1 onboard computer, 2 SBUS convert |
 | `LRF_MODE` | Laser rangefinder | 0 1 Hz, 1 4 Hz, 2 10 Hz, 3 off |
 | `C_V_ZM_MODE` | EO zoom mode | 0 combine (optical + digital), 2 super resolution |
 | `C_V_ZM_CB_LV` | Combine zoom level | index 0..23 → 1, 2, 4, 6, ..., 22, 25, 50, 75, ..., 300x. The app's zoom slider stops on these levels and sends this index |
@@ -225,7 +228,8 @@ The payload answers with `COMMAND_ACK` (77).
 | 2 | 8 | | | Trigger EO one-push white balance |
 | 4 | 2 | cam | p4: 0 bitrate (p5 = bit/s), 1 resolution (p5 = level), 2 encoder profile (p5) | Stream settings: see "Stream settings" below |
 | 4 | 3 | 0 | p4: 0/1 | Standby mode |
-| 4 | 4 | app | | Restart a payload application |
+| 4 | 4 | app | | Restart a payload application: 0 payload app, 1 streaming, 2 tracking, 3 web UI, 4 gimbal, 5 reboot the payload (command list v2.1.0) |
+| 4 | 6 | feature | p4: 0 off, 1 on | Advanced features (PayloadSdk example `payload_set_advance_features_trigger.cpp`): 0 EO stabilisation (EIS), 1 EO image enhancement and 2 IR EIS ("not ready"), 3 IR image enhancement, 4 payload yaw drift compensation *(none tried on our Orus L)* |
 | 4 | 5 | 0 / 1 / 2 | display / mode / x, y, w, h | EO spot auto-exposure |
 
 ### Stream settings *(unverified on our Orus L)*
@@ -272,7 +276,91 @@ first point. Operator report 2026-11-17 (Quest): the box seemed to take a second
 after the first; that report had a second cause in the Quest's trigger (no hysteresis). The
 tracker mode command before it is still resent.
 
+## Gimbal mode (software v307.54 and later)
+
+Gremsy's command list v2.1.0 (2026-11-09): "For Software Package v307 and later, PARAM_EXT_SET
+must not be used to configure the gimbal mode". The SDK's example `gimbal_set_mode.cpp`
+(commit e90fb33, 2026-08-23) says from **v307.54**, and that the camera definition loses its
+gimbal mode options. The mode now travels in the `flags` of `GIMBAL_DEVICE_SET_ATTITUDE` (284)
+to the gimbal (154), and the gimbal takes it from **every** setpoint, rates and angles included:
+
+| Mode | Flags |
+| --- | --- |
+| Lock | `YAW_LOCK` (16) |
+| Follow | no `YAW_LOCK` |
+| Mapping | bit 14 (`0x4000`); the gamepad example enters it from lock and keeps the lock bit |
+| Off (motors down) | `RETRACT` (1); the example keeps the lock bit, so turning it on returns to it |
+| Reset (home) | `NEUTRAL` (2) in one setpoint, the same flags without it ~100 ms later; it clears `RETRACT` and the mapping bit, keeps the lock bit |
+
+A mode setpoint has `q` all NaN and zero rates (it also stops the gimbal). Nothing acknowledges
+it: the gimbal's `GIMBAL_DEVICE_ATTITUDE_STATUS` flags show the mode. The SDK keeps the last
+status flags and copies them into every rate and angle it sends.
+
+Gremsy's sample apps (read 2026-12-21): the gamepad example (`tests/gamepad_control`, Oct 2026)
+builds the mode flags from its own memory, starting from 0, cycles follow → lock → mapping →
+home, sets `RC_MODE` = 1 (standard) at start, and waits 3 s after a home. Its joystick rates go
+through the SDK, so they carry the gimbal's reported flags, `NEUTRAL` included while it centres
+(the core does not). It tracks with `USER_4` 4/0/0 (active) then 4/0/1 with a 128 × 128 box at
+the centre of 1920 × 1080, never `TRACK_MODE`. The GTK `ui_demo` was not updated for v307.54:
+it still sets the mode with `GB_MODE`; its "object detection" setting is the MB1's
+`DETECTION_EN`, not an Orus L one.
+
+What the core does (`orus::gimbalModeFlags`, `GimbalModeChange`, `Session::setGimbalMode`):
+
+- A mode change sends that zero-rate setpoint (through PX4's manager while this app holds it,
+  else to the gimbal directly) and resends it every 0.5 s until the status shows the mode.
+- Until then every setpoint (joystick, fine aim, head tracking) carries the **new** mode, not
+  the reported one: the gimbal shows a new mode some time later, and echoing the old flags
+  would ask for the old mode again. Outside a reset's own setpoint, setpoints never carry
+  `NEUTRAL`: echoed while the gimbal centres (it reports `NEUTRAL` ~0.3 s), it would reset it
+  again. The end of the pulse goes out three times, like a rate stop, because PX4's manager
+  keeps resending the last setpoint it got.
+- Software before v307.54 ignores the flags: a change not shown after 2 s gets `GB_MODE` once;
+  6 s without it is a timeout. `imago_camera_set_param("GB_MODE", …)` takes the same road.
+- Off is decoded before lock (off keeps the lock bit).
+
+*(Unverified on our updated Orus L, 2026-12-21: which software version it runs, how soon the
+status shows a new mode, whether a joystick moved within the 100 ms pulse cuts the reset short,
+whether `GB_MODE` is now ignored or still acted on, and what PX4 does with the mode bits it
+hands on: in the tests of 2026-11-09 it rewrote our flags 60 as 28, `YAW_LOCK` included, so as
+the gimbal manager it may hold the gimbal in lock whatever the app asks, and its own resent
+setpoints may change the mode.)*
+
+Any other controller that sends setpoints now changes the mode too: QGroundControl, directly or
+through PX4's manager, or another copy of this app. Field report 2026-12-21, after updating the
+payload software: with QGroundControl connected beside the app "many things" worked differently
+*(details and `.tlog` pending)*, and QGroundControl could start tracking on its own, without
+Gremsy's overlay app and without turning on the AI detection (`TRACK_MODE` = 1) first.
+Neither the SDK nor the command list v2.1.0 mentions MAVLink's camera tracking commands
+(`MAV_CMD_CAMERA_TRACK_POINT` / `_RECTANGLE`, `CAMERA_TRACKING_IMAGE_STATUS`); the command list
+now titles `TRACK_MODE` "Do object detection" (0 disable, 1 enable), and the SDK's gamepad
+example tracks with `USER_4` 4/0 alone. *(How QGroundControl tracks is unverified: its `.tlog`
+will say.)*
+
+### Also new in the SDK and the command list (read 2026-12-21; not used by the core)
+
+- Gimbal calibration, to the gimbal (154): gyro with `MAV_CMD_GIMBAL_REQUEST_AXIS_CALIBRATION`
+  (42503), auto-tune with `MAV_CMD_USER_3` (31012), both p7 = 1; progress comes as
+  `COMMAND_ACK` "in progress" with a percentage.
+- Gimbal tuning parameters with plain `PARAM_SET` / `PARAM_REQUEST_READ` to the gimbal (154),
+  float values: `STIFF_*`, `PWR_*`, `FILTER_OUT`, `MAPPING_ANGLE`, `GYRO_LPF`,
+  `FLW_SP_*` / `FLW_LPF_*` / `FLW_WD_*` (follow), `RC_LIM_*`, `RC_TRIM_*`, `RC_TYPE`,
+  `ENABLE_ADRC` and others (example `gimbal_param_loader.cpp`, which retries because the gimbal
+  drops some). *(Unverified: whether `FLW_*` or `RC_TRIM_TILT` set the ~−16° the gimbal drifts
+  to in follow.)*
+- The payload takes the aircraft's position from the ground link (`GPS_RAW_INT` and
+  `GLOBAL_POSITION_INT`, the latter's `relative_alt` as height above ground; example
+  `gps_simulator.hpp`) for its target geolocation (values 10..12) and its KLV metadata.
+- KLV (MISB 0601) metadata in an MPEG-TS stream over RTP (example `parse_klv_stream`); how the
+  payload is told to send it is not shown.
+- The command list's identity page names 1/191 as the controller; the SDK still sends as 1/193.
+  Its value tables (zoom levels, shutter, `C_SOURCE`) are the generic ones of Gremsy's other
+  payloads and differ from the SDK's Orus L header, which the table above follows.
+
 ## Recentre with the autopilot's gimbal manager
+
+Everything in this section was measured on software before v307.54, with `GB_MODE`.
+
 
 Flight 2026-10-15, 11:05: a recentre (`GB_MODE` = 4) sent with the gimbal at pitch −76° made
 it flip its yaw by 180° (through the nadir), overshoot to +49° and swing between −89° and
@@ -295,16 +383,17 @@ The core then recentred through the manager with an angle of 0/0, which never wo
   control held (PX4 re-sending its setpoint) and from −87° without it, with no swing. What
   caused the swing of 2026-10-15 is still unknown.
 
-The core therefore recentres with `GB_MODE` = 4 in every gimbal protocol, sent once, and the
-gimbal settles it (next paragraph). *(What `GB_MODE` = 4 does beyond centring, a motor reset or
+The core therefore recentred with `GB_MODE` = 4 in every gimbal protocol, sent once, and the
+gimbal settled it (next paragraph); since 2026-12-21 it sends the `NEUTRAL` pulse described in
+"Gimbal mode", also once. *(What `GB_MODE` = 4 does beyond centring, a motor reset or
 not, is unverified.)*
 
 `GB_MODE` timing (same tests): the payload sends its whole parameter list and only then the
 `PARAM_EXT_ACK`, 1.7-2.1 s after the set, sometimes never; with the 500 ms retry every change
 went out four times (four resets for one CENTER). The gimbal reports `NEUTRAL` in
-`GIMBAL_DEVICE_ATTITUDE_STATUS` about 0.3 s after a reset. The core waits 3 s before resending
-any `GB_MODE`, never resends a reset, and takes `NEUTRAL` (or an attitude within 3° pitch and
-5° yaw of the nose) as its acceptance. A `PARAM_EXT_REQUEST_READ` of `GB_MODE` gets no answer
+`GIMBAL_DEVICE_ATTITUDE_STATUS` about 0.3 s after a reset. The core never resends a reset and
+takes `NEUTRAL` (or an attitude within 3° pitch and 5° yaw of the nose) as its acceptance; it
+sends `GB_MODE` only as the fallback for older software, once. A `PARAM_EXT_REQUEST_READ` of `GB_MODE` gets no answer
 (other parameters do); the mode is known from the gimbal's flags.
 
 After a reset in **follow**, the pitch creeps back by itself at about 0.3°/s to −16°…−17° and
@@ -433,7 +522,7 @@ Before rate control, the SDK example sets `RC_MODE` = 1 (standard) with `PARAM_E
 *(unverified whether this is required; it may also change how the pilot's RC drives the gimbal)*.
 
 Telemetry: `GIMBAL_DEVICE_ATTITUDE_STATUS` (285) gives the quaternion, rates and flags.
-Mode from flags: `YAW_LOCK` → lock, `RETRACT` → off, `NEUTRAL` → reset, bit `0x4000` → mapping,
+Mode from flags: `RETRACT` → off, `YAW_LOCK` → lock, `NEUTRAL` → reset, bit `0x4000` → mapping,
 otherwise follow. Some firmware also sends `MOUNT_ORIENTATION` (265).
 
 Frames, as MAVLink defines them: roll and pitch are always relative to the horizon. Yaw is
@@ -500,9 +589,12 @@ Field logs 2026-10-14 (Herelink hotspot, iPad Pro, two `.tlog` of 4 min, analyse
 So the iPad's Wi-Fi dozes while it transmits nothing (Apple's adaptive beacon skipping) and
 gets the downlink in bursts, video included; steady outgoing traffic keeps it awake. The
 remedy is that traffic: `wifi_keep_awake` ("Keep Wi-Fi awake (experimental)" in the profile,
-off by default) sends one zero byte every 33 ms to the MAVLink peer's discard port (9),
-whether or not video runs; with Herelink forwarding the peer is the ground unit on the Wi-Fi
-hop, so nothing crosses the air link. A first version sent an empty RTCP receiver report to the
+off by default) sends one zero byte every 33 ms to a discard port (9) on the nearest hop,
+whether or not video runs: with Herelink forwarding (listen mode) the MAVLink peer, which is
+the ground unit on the Wi-Fi hop; otherwise the host the video comes from when its URL names
+a private IPv4 address (the ground unit, a travel router), so nothing crosses the air link;
+only without one, the MAVLink peer *(since 2026-12-02; unverified with a real Herelink or
+Beryl that the nearer target keeps the radio awake just as well)*. A first version sent an empty RTCP receiver report to the
 stream's RTCP port: with the Herelink the video then stalled again and again (field test
 2026-10-14), so the RTSP server must never get these. Whether the discard-port version removes
 the holds with the Herelink is still to be measured ("Frame gaps" and a `.tlog` idle, with the
@@ -556,6 +648,40 @@ of the panel. `orus-sim --udp-hold MS` reproduces the hold on the bench.
 Windows on the ground unit's USB tethering, to check before the next flight *(unverified)*:
 the firewall must allow the app on private networks (inbound UDP blocked is the one case where
 the fall-back to TCP is right), and the RNDIS adapter's power management should be off.
+
+## Holds on the ground side, and what a buffer covers (flights of 2026-12-01)
+
+Two flights with the Herelink's video through the travel router (ground unit → USB tethering →
+Beryl with MediaMTX → Wi-Fi → the device), detailed logs `imago-2026-12-01T174045.tlog` and
+`imago-2026-12-01T190220.tlog`, read with the app's own `vid_*` figures:
+
+- **Far leg, weak radio** (second flight, 2.2–2.8 km from take-off): the Herelink reported
+  RSSI −104…−106 dBm with noise near −111 dBm (SNR ≈ 6 dB); its stream fell from 4.3 to
+  2.1–2.6 Mb/s and 23–28 fps, the lag had peaks of 0.7–1.4 s and the lag guard restarted the
+  session four times in 27 min, each costing 1–2 s without frames. Video gaps of 300 ms or
+  more came with an equal MAVLink hold only 6 % of the time: this part is upstream of the
+  ground unit's RTSP output, not the Wi-Fi hop.
+- **Holds of 410–430 ms about 1.6 times a second** from 13:17:55 of the second flight, with a
+  better radio (−91…−102 dBm, 0.3–1.8 km): every sender's MAVLink rate halved, including the
+  ground unit's own messages (42/x, its `RADIO_STATUS` from one every 0.6 s to one every 3 s),
+  which never cross the radio, while the video lost 3 packets in the whole flight. So these
+  are on the ground side (ground unit → router → device). *(Unverified: what started them,
+  which device recorded, and whether "Keep Wi-Fi awake" was on.)*
+- **What the gaps look like** over both flights: the longest gap between frames in each 2 s
+  window was 220–416 ms at the median, ~600–680 ms at the 99th percentile and over 1 s in
+  0.1–0.2 % of the windows; no stall reached the 5 s that restart a session. Packets lost on
+  our hop: 3–16 per session in the second flight, up to 224 in one session of the first.
+- **Keyframes**: a sample of the stream kept from 2026-10-13 (1080p H.264 High, no B-frames)
+  has one every 61 frames, about 2 s, each ~155 kB against ~9 kB for the other frames
+  *(unverified that the Herelink still sends that; detailed recordings now carry it
+  as `vid_key_ms`)*.
+
+What the app does about it since: a view-only session shows the video through a buffer
+(`imago_config.video_buffer_ms`, `core/src/video/playout_delay.*`) whose delay follows the
+link from 150 ms up to 1 s, which covers nearly all of those gaps; a session that steers is
+unchanged, because 150 ms of smoothing would cover only 3–13 % of them and the cure there is
+the source of the holds (a cabled operator device, "Keep Wi-Fi awake"). Bench: `orus-sim
+--burst N` and the "view buffer" tests in `core/tests/test_video.cpp`.
 
 ## UDP video through a router doing NAT *(unverified)*
 
@@ -613,6 +739,17 @@ panel, whatever tiles are stored), and the autopilot's gimbal manager is out of 
 port forward on the router (14550 to one device) should bring the forwarded stream back to
 that device *(unverified)*.
 
+Bench, 2026-12-01 (Beryl AX on the ground unit's USB tethering, a Mac on the router's
+network, measured with `traceroute`, `ping` and a read of the payload's web page): the path to
+the Orus L is router → ground unit (192.168.42.129) → 192.168.144.240, so the Herelink does
+route its tethering clients to the 192.168.144.x network; 5 of 5 pings, 20 to 173 ms, and
+`/setup-ir-camera` answered 200. That held only once the router had a route for
+192.168.144.0/24 through the ground unit: with a second uplink (the office network) as its
+default route, the router sent everything for 192.168.144.x out that way, while video still
+worked because 192.168.42.x is directly attached. In the field the tethering is the only
+uplink and no route is needed. MediaMTX on the router served the ground unit's stream as
+`rtsp://192.168.8.1:8554/herelink` (H264) the same day.
+
 Both at once, since 2026-11-17: `imago_config.telemetry_port` makes a session by address
 also listen on a UDP port for that forwarded stream (the Quest app sets 14550; `imago-cli
 --telemetry-port N`). It is a second socket that only receives. From it the autopilot's
@@ -626,8 +763,40 @@ sender). Behind a router doing NAT the stream still has to reach the device (the
 forward above). `orus-sim --autopilot --forward HOST:PORT` plays the ground unit: everything
 also goes to that endpoint and the autopilot's messages only there (`test_session.cpp`:
 "the aircraft's telemetry comes from the port a ground unit forwards to"). With `wifi_keep_awake` on, the keep-awake datagrams go to the
-MAVLink peer: in listen mode the ground unit, with the payload's address the Orus L, so they
-cross the radio link (one byte, about 30 a second).
+nearest hop: in listen mode the ground unit; with the payload's address, the host of the
+video URL when it is a private IPv4 address (the ground unit or the router), and only without
+one the Orus L itself, across the radio link (one byte, about 30 a second).
+
+Rate by route behind the same router (reported by the operator on 2026-12-16; no log, and
+the day of the test was not given; two devices ran the app, the one measuring and another,
+beside the ground unit itself): in
+listen mode the tracker's values arrived about 18 times a second, which is what the core
+asks for (`TrackX`…`TrackStatus` every 50 ms, 20 a second); with the Orus L's address, about
+6 a second with silences between them, and on other occasions MAVLink by address was slow or
+did not work at all through the Beryl. So behind the router the route by address, the one
+the 2026-11-17 note found working, is the poorer one for everything that follows the
+payload's streams (the tracking box, the AI boxes, the laser range), and the forwarded
+stream is the one to prefer where the router lets it reach the device (the port forward
+above). Not established *(unverified)*:
+
+- whether the listen-mode figure was taken through the router too (with a port forward) or
+  on the ground unit's hotspot, and whether the route by address is just as slow on that
+  hotspot, without the router;
+- the cause. Two candidates, in the order to check. Several devices by address at once:
+  behind the router they all reach the payload from one address, and if the payload sends
+  its UDP to one peer, or to whoever spoke last, each device gets a share and silence for
+  the rest: with the two devices of this test, about half on average, in runs and silences
+  as reported, and less for the one that speaks less often (a view-only session counts, it
+  still sends the periodic requests; which route the second device used was not given, and
+  in listen mode it would not take part). Or the path: by address the datagrams cross the
+  router's NAT, the ground unit's tethering and the Herelink's Ethernet bridge, where the
+  2026-12-01 bench saw pings from 20 to 173 ms, while the forwarded stream comes down the
+  autopilot's serial port and the radio's own MAVLink channel.
+
+To tell them apart: one device alone by address through the router, counting the tracker's
+values again (close to 20 a second means the devices were sharing); the same device by
+address on the ground unit's hotspot; and a detailed `.tlog` of each run for
+`tools/tlog-bursts.py` (gaps and loss per sender).
 
 ## Other controllers
 
@@ -657,7 +826,9 @@ direct to the payload's IP it may not. A zoom move this session did not ask for 
 --tlog`) keeps everything, including the autopilot's `RC_CHANNELS` when it is forwarded, plus
 once a second the app's own measurements as `NAMED_VALUE_FLOAT` from its component (written,
 never sent): `vid_kbps`, `vid_fps`, `vid_gap95`, `vid_gapmax`, `vid_lag_ms`, `vid_jitter`,
-`vid_lost`, `vid_decode`, `vid_shown`, `cmd_rtt_ms`, `mav_gaps`, `gb_pan_deg`.
+`vid_lost`, `vid_late` (packets that arrived after their successor), `vid_bad` (frames with
+packets missing), `vid_buf_ms` (the view buffer's delay), `vid_key_ms` (time between
+keyframes), `vid_decode`, `vid_shown`, `cmd_rtt_ms`, `mav_gaps`, `gb_pan_deg`.
 `tools/tlog-bursts.py` summarises them.
 
 ## Web settings (HTTP, port 8000)
@@ -687,8 +858,11 @@ server is Werkzeug's development server on Python). Plain HTML forms rendered on
   changing its threshold show in the picture right after saving, with no restart of the
   service or the system (field test 2026-10-19) *(the measurement range and the environmental
   factors not checked)*. The page's restart actions are `POST /setup-systems` with
-  `Reboot_Service=1` (whole system) or `Restart_Service=1` (the VIO service) *(neither tried
-  yet, nor how long they take)*.
+  `Reboot_Service=1` (whole system) or `Restart_Service=1` (the VIO service). The second one,
+  sent from the app's "Restart camera service…" four times in the flights of 2026-12-01
+  (`imago-2026-12-01T174045.tlog`, `…T190220.tlog`): components 26, 101 and 154 fall silent
+  for 12.8–13.1 s and the video stays up as a still picture (20–40 kb/s for about 15 s); the
+  link and the video come back by themselves. *(`Reboot_Service` not tried.)*
 - The same endpoint also takes `Format_Trigger=1` and `Factory_Reset=1`, unprotected; the core
   never sends them. The camera's clock was 8 days behind.
 

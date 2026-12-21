@@ -19,7 +19,7 @@ digest. If it disagrees with those files, they win; fix this skill in the same c
 | File | Read it when |
 | --- | --- |
 | `references/protocol.md` | Building or decoding any message: ports, IDs, `PARAM_EXT_*` settings, `MAV_CMD_USER_4` groups, `DEBUG` data indexes, `V2_EXTENSION` boxes, web and media HTTP endpoints |
-| `references/gimbal.md` | Anything that moves the gimbal: rates, angles, recentre, `GB_MODE`, rate floor, Auto Speed, the `yaw_absolute` frame, fine aim, head tracking, PX4's gimbal manager |
+| `references/gimbal.md` | Anything that moves the gimbal: rates, angles, recentre, gimbal mode flags and `GB_MODE`, rate floor, Auto Speed, the `yaw_absolute` frame, fine aim, head tracking, PX4's gimbal manager |
 | `references/video.md` | Video reception, lag guard, stalls, UDP/TCP fallback, Herelink and Wi-Fi holds, smoothing, badges |
 | `references/code-map.md` | Finding where something lives: core modules, threads, C API groups, events, `CommandManager` semantics, the per-app file correspondence |
 | `references/field-workflow.md` | Reproducing on the bench (`orus-sim` flags), driving a payload from the terminal (`imago-cli`), reading `.tlog`s, and turning a field finding into doc + sim + test |
@@ -73,8 +73,8 @@ Each has a date and a log in `orus-l.md`. Do not undo the workaround without new
 
 | The Orus L... | So the core... |
 | --- | --- |
-| Ignores exactly the identity quaternion (angle 0/0), from any route | Recentres with `GB_MODE` = 4 in every protocol, sent once; never sends 0/0 exactly |
-| Acks `GB_MODE` 1.7-2.1 s late (after re-sending its whole parameter list), sometimes never | Waits 3 s before resending a `GB_MODE`, never resends a reset, accepts a reset on `NEUTRAL` flag or attitude within 3°/5° of the nose |
+| Ignores exactly the identity quaternion (angle 0/0), from any route | Recentres with the payload's own reset (a `NEUTRAL` pulse in the setpoint flags), sent once; never sends 0/0 exactly |
+| From software v307.54 takes its mode from the flags of **every** `GIMBAL_DEVICE_SET_ATTITUDE`; `GB_MODE` must not be used (command list v2.1.0) | Sends the mode as a zero-rate setpoint, holds it in every setpoint until the status shows it, never echoes `NEUTRAL`; `GB_MODE` once after 2 s for older software (`GimbalModeChange`) |
 | Ignores gimbal rates under ~2°/s | Fine aim: below the floor the joystick moves an angle setpoint at 30 Hz instead |
 | Takes the yaw of an angle setpoint in its own `yaw_absolute` frame (`MOUNT_ORIENTATION`), whatever the flags say | Adds `yaw_absolute − yaw`; in lock, `AimFrame` freezes that offset when aiming starts (it drifts with heading in flight) |
 | With web "Auto Speed" on, turns at ~¼ of the rate asked; off, starts ~0.6 s late and coasts ~0.7 s | Apps drop zoom compensation when Auto Speed is on; rate loops (head tracking RATE mode) are unstable, so head tracking uses angles |

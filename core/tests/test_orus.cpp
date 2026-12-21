@@ -152,6 +152,38 @@ TEST_CASE("gimbal mode from device flags") {
     CHECK(orus::gimbalModeFromFlags(GIMBAL_DEVICE_FLAGS_NEUTRAL) == IMAGO_GIMBAL_MODE_RESET);
     CHECK(orus::gimbalModeFromFlags(0x4000) == IMAGO_GIMBAL_MODE_MAPPING);
     CHECK(orus::gimbalModeFromFlags(0) == IMAGO_GIMBAL_MODE_FOLLOW);
+    // Off and mapping keep the lock bit (Gremsy's examples, v307.54): they win over it.
+    CHECK(orus::gimbalModeFromFlags(GIMBAL_DEVICE_FLAGS_RETRACT | GIMBAL_DEVICE_FLAGS_YAW_LOCK) ==
+          IMAGO_GIMBAL_MODE_OFF);
+    CHECK(orus::gimbalModeFromFlags(0x4000 | GIMBAL_DEVICE_FLAGS_YAW_LOCK) == IMAGO_GIMBAL_MODE_MAPPING);
+}
+
+TEST_CASE("gimbal mode as setpoint flags (software v307.54 and later)") {
+    constexpr uint16_t lock = GIMBAL_DEVICE_FLAGS_YAW_LOCK;
+    constexpr uint16_t frame = GIMBAL_DEVICE_FLAGS_ROLL_LOCK | GIMBAL_DEVICE_FLAGS_PITCH_LOCK |
+                               GIMBAL_DEVICE_FLAGS_YAW_IN_VEHICLE_FRAME;
+    // The bits that are not the mode pass through.
+    CHECK(orus::gimbalModeFlags(frame, IMAGO_GIMBAL_MODE_LOCK) == (frame | lock));
+    CHECK(orus::gimbalModeFlags(frame | lock, IMAGO_GIMBAL_MODE_FOLLOW) == frame);
+    CHECK(orus::gimbalModeFlags(lock | orus::kGimbalFlagMapping, IMAGO_GIMBAL_MODE_FOLLOW) == 0);
+    // Mapping keeps the lock bit, as Gremsy's gamepad example enters it from lock; motors on.
+    CHECK(orus::gimbalModeFlags(lock | GIMBAL_DEVICE_FLAGS_RETRACT, IMAGO_GIMBAL_MODE_MAPPING) ==
+          (lock | orus::kGimbalFlagMapping));
+    CHECK(orus::gimbalModeFlags(0, IMAGO_GIMBAL_MODE_MAPPING) == orus::kGimbalFlagMapping);
+    // Off powers the motors down and keeps the lock bit, so powering on returns to it.
+    CHECK(orus::gimbalModeFlags(lock, IMAGO_GIMBAL_MODE_OFF) == (lock | GIMBAL_DEVICE_FLAGS_RETRACT));
+    CHECK(orus::gimbalModeFlags(orus::kGimbalFlagMapping, IMAGO_GIMBAL_MODE_OFF) ==
+          GIMBAL_DEVICE_FLAGS_RETRACT);
+    // A reset (home) is NEUTRAL on top of lock or follow, motors on, out of mapping.
+    CHECK(orus::gimbalModeFlags(lock | GIMBAL_DEVICE_FLAGS_RETRACT, IMAGO_GIMBAL_MODE_RESET) ==
+          (lock | GIMBAL_DEVICE_FLAGS_NEUTRAL));
+    CHECK(orus::gimbalModeFlags(lock | orus::kGimbalFlagMapping, IMAGO_GIMBAL_MODE_RESET) ==
+          (lock | GIMBAL_DEVICE_FLAGS_NEUTRAL));
+    CHECK(orus::gimbalModeFlags(GIMBAL_DEVICE_FLAGS_NEUTRAL, IMAGO_GIMBAL_MODE_FOLLOW) == 0);
+    for (auto mode : {IMAGO_GIMBAL_MODE_OFF, IMAGO_GIMBAL_MODE_LOCK, IMAGO_GIMBAL_MODE_FOLLOW,
+                      IMAGO_GIMBAL_MODE_MAPPING}) {
+        CHECK(orus::gimbalModeFromFlags(orus::gimbalModeFlags(lock | frame, mode)) == mode);
+    }
 }
 
 TEST_CASE("track status packs mode and state") {

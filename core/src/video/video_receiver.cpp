@@ -41,6 +41,13 @@ constexpr int64_t kLagWindowNs = 1 * kNsPerSec;
 // Wi-Fi hop, and a session without packets ends in TCP).
 constexpr uint8_t kNatOpener[12] = {0x80};
 constexpr int64_t kNatOpenPeriodNs = 500 * kNsPerMs;
+// View buffer: a frame goes to the platform this long before its turn, with the rest as
+// display_delay_ns, so decoding fits in and the platform's own scheduler places it on a refresh.
+constexpr int64_t kHandOverLeadNs = 40 * kNsPerMs;
+// More frames than this waiting means the clock math went wrong: hand the oldest over.
+constexpr size_t kMaxHeld = 300;
+// The lag guard's room above the view buffer's limit.
+constexpr int64_t kBufferLagRoomNs = 500 * kNsPerMs;
 
 // Binds an even RTP port and the next odd RTCP port, as RTSP expects.
 bool openPortPair(net::UdpSocket& rtp, net::UdpSocket& rtcp) {
@@ -283,6 +290,11 @@ VideoReceiver::SessionEnd VideoReceiver::runSession(const std::string& urlText, 
     lastFrameNs_ = 0;
     lagSinceNs_ = 0;
     lagResyncMs_ = 0;
+    keyframeSeen_ = false;
+    keyframeIntervalMs_ = 0;
+    playout_.reset();
+    waitingForClean_ = false;
+    parametersChangedUnseen_ = false;
     {
         std::lock_guard lock(mutex_);
         published_ = Published{};
@@ -309,7 +321,7 @@ VideoReceiver::SessionEnd VideoReceiver::runSession(const std::string& urlText, 
         }
         const net::SocketHandle fds[3] = {client.fd(), rtp.fd(), rtcp.fd()};
         bool readable[3] = {};
-        if (net::waitReadable(fds, kPollMs, readable) < 0) {
+        if (net::waitReadable(fds, waitMs(monotonicNs()), readable) < 0) {
             reason = "poll failed";
             end = SessionEnd::Failed;
             break;
@@ -333,6 +345,7 @@ VideoReceiver::SessionEnd VideoReceiver::runSession(const std::string& urlText, 
             end = SessionEnd::Failed;
             break;
         }
+        releaseHeld(monotonicNs());
 
         if (lagResyncMs_ != 0) {
             // Drop the queue wherever it is: a new session starts from the live picture.
@@ -373,6 +386,8 @@ VideoReceiver::SessionEnd VideoReceiver::runSession(const std::string& urlText, 
     }
 
     receivedPackets = lastPacketNs_ != 0;
+    // What still waits belongs to a session that is over: the next one starts from live.
+    dropHeld();
     // Best effort: tell the server to stop sending. Do not wait for the answer.
     client.sendAsync("TEARDOWN", baseUrl);
     client.close();
@@ -421,9 +436,22 @@ void VideoReceiver::deliverFrame(const AssembledFrame& frame) {
         gapMs_.add(nowNs, static_cast<float>(frame.lastPacketNs - lastFrameNs_) / 1e6f);
     }
     lastFrameNs_ = frame.lastPacketNs;
+    if (frame.keyframe) {
+        // By the sender's clock, so holds on the way do not count.
+        if (keyframeSeen_) {
+            keyframeIntervalMs_ =
+                static_cast<float>(static_cast<uint32_t>(frame.rtpTimestamp - lastKeyframeTimestamp_)) / 90.0f;
+        }
+        keyframeSeen_ = true;
+        lastKeyframeTimestamp_ = frame.rtpTimestamp;
+    }
     // Smoothing: a frame that came early in a burst waits for its turn, within the delay; one
     // later than the delay is shown at once, so the delay never grows.
     const int64_t lagNs = trackLag(frame);
+    if (bufferMaxNs_ > 0) {
+        holdFrame(out, frame, lagNs);
+        return;
+    }
     if (smoothingNs_ > 0) {
         // Late against the fastest frame of the last 2 s, not the tracker's slow-drifting
         // baseline: one freak early frame must not switch smoothing off for minutes.
@@ -439,10 +467,94 @@ void VideoReceiver::deliverFrame(const AssembledFrame& frame) {
     }
 }
 
+void VideoReceiver::holdFrame(const imago_video_frame& frame, const AssembledFrame& assembled,
+                              int64_t lagNs) {
+    // A viewer gets a still picture rather than a damaged one: after lost packets nothing goes
+    // to the decoder until a keyframe, which is at most one keyframe interval away (2 s on the
+    // sample of the Herelink's stream) and inside what the buffer already delays. Not forever:
+    // an encoder that only refreshes intra sends none.
+    const int64_t nowNs = assembled.lastPacketNs;
+    if (assembled.corrupt && !waitingForClean_) {
+        waitingForClean_ = true;
+        waitingSinceNs_ = nowNs;
+    }
+    if (waitingForClean_) {
+        const bool clean = assembled.keyframe && !assembled.corrupt;
+        if (!clean && nowNs - waitingSinceNs_ < Depacketizer::kKeyframeWaitNs) {
+            parametersChangedUnseen_ = parametersChangedUnseen_ || assembled.parameterSetsChanged;
+            return;
+        }
+        waitingForClean_ = false;
+    }
+
+    Held held;
+    if (!spare_.empty()) {
+        held = std::move(spare_.back());
+        spare_.pop_back();
+    }
+    held.data.assign(frame.data, frame.data + frame.size);
+    held.vps.assign(frame.vps, frame.vps + frame.vps_size);
+    held.sps.assign(frame.sps, frame.sps + frame.sps_size);
+    held.pps.assign(frame.pps, frame.pps + frame.pps_size);
+    held.frame = frame;
+    held.frame.parameter_sets_changed = frame.parameter_sets_changed || parametersChangedUnseen_;
+    parametersChangedUnseen_ = false;
+    held.showNs = playout_.schedule(assembled.firstPacketNs, lagNs,
+                                    assembled.lastPacketNs - assembled.firstPacketNs);
+    held_.push_back(std::move(held));
+    if (held_.size() > kMaxHeld) {
+        held_.front().showNs = 0;
+    }
+    releaseHeld(monotonicNs());
+}
+
+void VideoReceiver::releaseHeld(int64_t nowNs) {
+    while (!held_.empty() && held_.front().showNs - kHandOverLeadNs <= nowNs) {
+        Held held = std::move(held_.front());
+        held_.pop_front();
+        imago_video_frame& out = held.frame;
+        out.data = held.data.data();
+        out.size = held.data.size();
+        out.vps = held.vps.empty() ? nullptr : held.vps.data();
+        out.vps_size = held.vps.size();
+        out.sps = held.sps.data();
+        out.sps_size = held.sps.size();
+        out.pps = held.pps.data();
+        out.pps_size = held.pps.size();
+        out.display_delay_ns = std::max<int64_t>(0, held.showNs - out.receive_time_ns);
+        if (onFrame_) {
+            onFrame_(out);
+        }
+        spare_.push_back(std::move(held));
+    }
+}
+
+void VideoReceiver::dropHeld() {
+    for (Held& held : held_) {
+        spare_.push_back(std::move(held));
+    }
+    held_.clear();
+}
+
+int VideoReceiver::waitMs(int64_t nowNs) const {
+    if (held_.empty()) {
+        return kPollMs;
+    }
+    const int64_t untilNs = held_.front().showNs - kHandOverLeadNs - nowNs;
+    return static_cast<int>(std::clamp<int64_t>(untilNs / kNsPerMs, 0, kPollMs));
+}
+
+// With the view buffer the pictures are behind live on purpose, and a queue upstream only
+// matters once it is longer than what the buffer hides.
+int64_t VideoReceiver::maxLagNs() const {
+    return bufferMaxNs_ > 0 ? std::max(lagGuard_.maxLagNs, bufferMaxNs_ + kBufferLagRoomNs)
+                            : lagGuard_.maxLagNs;
+}
+
 int64_t VideoReceiver::trackLag(const AssembledFrame& frame) {
     const int64_t lagNs = lag_.update(frame.rtpTimestamp, frame.firstPacketNs);
     lagMs_.add(frame.firstPacketNs, static_cast<float>(lagNs) / 1e6f);
-    if (lagNs < lagGuard_.maxLagNs) {
+    if (lagNs < maxLagNs()) {
         lagSinceNs_ = 0;
         return lagNs;
     }
@@ -479,6 +591,8 @@ void VideoReceiver::publishStats(int64_t nowNs) {
     published_.assemblyP95 = assemblyMs_.percentile(nowNs, kStatsWindowNs, 0.95f);
     // The lowest lag over the last second: bursts after a hiccup do not count, a queue does.
     published_.lagMs = lagMs_.percentile(nowNs, kLagWindowNs, 0.0f);
+    published_.bufferMs = bufferMaxNs_ > 0 ? static_cast<float>(playout_.targetNs()) / 1e6f : 0;
+    published_.keyframeIntervalMs = keyframeIntervalMs_;
 }
 
 void VideoReceiver::snapshot(int64_t nowNs, imago_state& out) const {
@@ -501,6 +615,8 @@ void VideoReceiver::snapshot(int64_t nowNs, imago_state& out) const {
     out.latency_assembly_ms = published_.assemblyP95;
     out.video_lag_ms = published_.active ? published_.lagMs : 0;
     out.video_resyncs = resyncs_;
+    out.video_buffer_delay_ms = published_.active ? published_.bufferMs : 0;
+    out.video_keyframe_interval_ms = published_.active ? published_.keyframeIntervalMs : 0;
 }
 
 } // namespace imago

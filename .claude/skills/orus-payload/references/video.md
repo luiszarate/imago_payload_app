@@ -1,15 +1,25 @@
 # Video — reception policy and field behaviour
 
-Policy code: `core/src/video/video_receiver.cpp`, `lag_tracker.*`; RTSP/RTP client in
+Policy code: `core/src/video/video_receiver.cpp`, `lag_tracker.*`, `playout_delay.*`; RTSP/RTP client in
 `core/src/rtsp/` and `core/src/rtp/` (ours; no FFmpeg/live555). Field facts:
 `docs/protocol/orus-l.md` §"Wi-Fi bursts" and §"Video holds through the Herelink".
 Narrative: `README.md` §"Video that falls behind live", `docs/manual-programador.md` §8.1.
 
-## Pipeline (no queues anywhere)
+## Pipeline (no queues for whoever steers)
 
 core video thread → each access unit handed over **the moment its last packet arrives** (no
 jitter buffer, the core never decodes) → platform decoder takes it at once → display shows it
 or drops it.
+
+The one exception is the **view buffer** of a `view_only` session (`video_buffer_ms`, 0 =
+automatic: 1000 ms when view only, none otherwise): compressed frames wait in the core and
+are handed over 40 ms before their turn with the rest as `display_delay_ns`. `PlayoutDelay`
+(pure) sets the delay: longest recent lateness + 60 ms, 150 ms to the limit, up at once, held
+30 s, then down 10 ms/s. While it is on: no smoothing, the lag guard fires only beyond the
+limit + 500 ms, and after lost packets nothing is delivered until a clean keyframe (3 s cap).
+State `video_buffer_delay_ms`, `video_keyframe_interval_ms`: debug only, not in any HUD,
+recorded as `vid_buf_ms` / `vid_key_ms` in detailed tlogs. Why:
+`orus-l.md` §"Holds on the ground side, and what a buffer covers (flights of 2026-12-01)".
 
 | Platform | Decoder → display |
 | --- | --- |
@@ -43,9 +53,10 @@ session and never to the RTCP port. *(Unverified on a real Herelink, 2026-11-13.
 
 - iPad Wi-Fi dozes while it transmits nothing: holds of 410-430 ms (4 beacon intervals) about
   twice a second, video included; gone while the joystick streams. Remedy option
-  `wifi_keep_awake` ("Keep Wi-Fi awake (experimental)"): one zero byte every 33 ms to the
-  MAVLink peer's **discard port 9**. Never send keep-alives to the RTSP server or its RTCP
-  port (that stalled the Herelink's stream).
+  `wifi_keep_awake` ("Keep Wi-Fi awake (experimental)"): one zero byte every 33 ms to
+  **discard port 9** of the nearest hop (`session/keep_awake.h`): the MAVLink peer in listen
+  mode, else the video URL's host when it is a private IPv4 address, else the MAVLink peer.
+  Never send keep-alives to the stream's RTP/RTCP port (that stalled the Herelink's stream).
 - `video_smoothing_ms` ("Smoothing"): delays each frame by the smoothing minus its lateness
   against the fastest frame of the last 2 s; for 30-100 ms clumping, not the 410 ms holds.
 - Holds also appear on a PC tethered by USB to the Herelink (no Wi-Fi hop): likely the ground

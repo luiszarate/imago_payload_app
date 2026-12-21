@@ -26,8 +26,10 @@ add_library(imago_core STATIC
     src/rtsp/rtsp_message.cpp
     src/rtsp/rtsp_client.cpp
     src/video/lag_tracker.cpp
+    src/video/playout_delay.cpp
     src/video/video_receiver.cpp
     src/session/fine_aim.cpp
+    src/session/gimbal_mode.cpp
     src/session/head_tracking.cpp
     src/session/media_manager.cpp
     src/session/session.cpp

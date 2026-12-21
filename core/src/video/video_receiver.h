@@ -5,15 +5,18 @@
 #include "rtsp/rtsp_client.h"
 #include "util/stats.h"
 #include "video/lag_tracker.h"
+#include "video/playout_delay.h"
 
 #include <algorithm>
 #include <atomic>
 #include <condition_variable>
+#include <deque>
 #include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace imago {
 
@@ -41,6 +44,14 @@ class VideoReceiver {
     }
     static constexpr int64_t kMaxSmoothingNs = 1'000'000'000;
 
+    // View buffer (imago_config.video_buffer_ms): frames wait here and reach the platform at
+    // the stream's pace, up to maxNs behind live. Set before start(); 0 = none.
+    void setBuffer(int64_t maxNs) {
+        bufferMaxNs_ = std::clamp<int64_t>(maxNs, 0, kMaxBufferNs);
+        playout_ = PlayoutDelay(bufferMaxNs_);
+    }
+    static constexpr int64_t kMaxBufferNs = 2'000'000'000;
+
     // Starts the thread, or switches the running session to a new URL.
     void start(const std::string& url);
     void stop();
@@ -62,6 +73,14 @@ class VideoReceiver {
                           bool& receivedPackets);
     void handleRtp(const uint8_t* data, size_t size, uint8_t payloadType);
     void deliverFrame(const AssembledFrame& frame);
+    // View buffer: keeps a copy of the frame until its turn.
+    void holdFrame(const imago_video_frame& frame, const AssembledFrame& assembled, int64_t lagNs);
+    // Hands over the held frames whose turn has come; with all, every one (in order).
+    void releaseHeld(int64_t nowNs);
+    void dropHeld();
+    // How long the session loop may sleep before a held frame is due.
+    int waitMs(int64_t nowNs) const;
+    int64_t maxLagNs() const;
     // Returns how much later than the fastest recent frame this one arrived.
     int64_t trackLag(const AssembledFrame& frame);
     void publishStats(int64_t nowNs);
@@ -95,6 +114,26 @@ class VideoReceiver {
     uint32_t lagResyncMs_ = 0;  // set when the guard decides to restart
     int64_t lastResyncNs_ = 0;
     int64_t lastStatsNs_ = 0;
+    bool keyframeSeen_ = false;
+    uint32_t lastKeyframeTimestamp_ = 0;
+    float keyframeIntervalMs_ = 0;
+
+    // View buffer. A held frame owns its bytes: the depacketizer reuses its own.
+    struct Held {
+        std::vector<uint8_t> data;
+        std::vector<uint8_t> vps, sps, pps;
+        imago_video_frame frame{};
+        int64_t showNs = 0;
+    };
+    int64_t bufferMaxNs_ = 0;
+    PlayoutDelay playout_{0};
+    std::deque<Held> held_;
+    std::vector<Held> spare_;      // buffers of frames already handed over, to reuse
+    bool waitingForClean_ = false; // packets were lost: nothing until the next keyframe
+    int64_t waitingSinceNs_ = 0;
+    // A frame that was not delivered announced new parameter sets: the next one must say so,
+    // or the decoder keeps the old format (the depacketizer reports a change only once).
+    bool parametersChangedUnseen_ = false;
 
     // Published for snapshot().
     struct Published {
@@ -109,6 +148,8 @@ class VideoReceiver {
         float lagMs = 0;
         float gapP95 = 0;
         float gapMax = 0;
+        float bufferMs = 0;
+        float keyframeIntervalMs = 0;
     } published_;
     uint32_t resyncs_ = 0; // guarded by mutex_, kept across sessions
 };

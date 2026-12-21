@@ -12,6 +12,7 @@ Condensed from `docs/protocol/orus-l.md`, which has the source and date of each 
 | Heartbeat | ~1 Hz, `MAV_TYPE_ONBOARD_CONTROLLER`, `MAV_AUTOPILOT_INVALID`, `MAV_STATE_ACTIVE` |
 | Direct route | Orus L IP, UDP 14566 (behind Herelink: `192.168.144.240`, RTT ~130 ms) |
 | Herelink forwarding | ground unit `192.168.43.1` sends to UDP 14550 on its Wi-Fi clients; app listens and replies to the sender (RTT ~235 ms). Also carries the autopilot's telemetry |
+| Behind a travel router (NAT) | Listen mode gets nothing unless the router forwards UDP 14550 to the device. By address it works, but the payload's streams came at ~6/s with silences against ~18/s forwarded (operator report 2026-12-16, no log, cause unverified: several devices sharing one address, or the path). Prefer the forwarded stream where it reaches the device |
 | Video | RTSP; URL in `VIDEO_STREAM_INFORMATION` (269) asked with cmd 2504. Herelink: `rtsp://192.168.43.1:8554/fpv_stream` |
 | HTTP | port 8000, Werkzeug dev server, no auth: settings pages and media |
 | Apple | Local Network permission required; without it "Network is unreachable" and the core keeps retrying |
@@ -44,7 +45,8 @@ Most used:
 | `TRACK_MODE` | 0 object tracking, 1 AI detection |
 | `OSD_MODE` | 0 off, 1 debug, 2 status |
 | `RC_MODE` | 0 Gremsy, 1 standard |
-| `GB_MODE` | 0 off, 1 lock, 2 follow, 3 mapping, 4 reset. Read is never answered; mode comes from gimbal flags |
+| `GB_MODE` | 0 off, 1 lock, 2 follow, 3 mapping, 4 reset. Software before v307.54 only (from v307.54 the mode is in the setpoint flags). Read is never answered; mode comes from gimbal flags |
+| `GB_FW_FLAG` | 0 autopilot, 1 onboard computer, 2 SBUS convert (command list v2.1.0; meaning unverified) |
 | `LRF_MODE` | 0 1 Hz, 1 4 Hz, 2 10 Hz, 3 off |
 | `C_V_ZM_MODE` | 0 combine (to 300x), 2 super resolution (to 25x) |
 | `C_V_ZM_CB_LV` / `C_V_ZM_SR_LV` | zoom level index (0..23 / 0..12); tables in `orus_protocol.cpp` |

@@ -5,6 +5,7 @@
 #include "orus_simulator.h"
 #include "web_server.h"
 #include "payload/orus_protocol.h"
+#include "session/session.h"
 
 #include <doctest.h>
 
@@ -704,6 +705,73 @@ TEST_CASE("session: Wi-Fi keep-awake pokes the MAVLink peer's discard port, off 
     CHECK(waitFor([&] { return on->simulator.received().heartbeats > 0; }, 1500));
 }
 
+namespace imago {
+struct SessionTestAccess {
+    // What a system does to the sockets of an app it suspended (iOS), or an interface that
+    // goes away: the descriptor is no longer there.
+    static void loseLinkSocket(Session& session) { session.link_.close(); }
+};
+} // namespace imago
+
+TEST_CASE("session: a MAVLink socket that fails is opened again and the link comes back") {
+    // The network thread used to end at the first socket error: the session stayed dead, with
+    // link_up frozen at true, until the app made a new one.
+    sim::OrusSimulator simulator;
+    sim::OrusSimulator::Options options;
+    options.port = 0;
+    std::string error;
+    REQUIRE(simulator.start(options, &error));
+    EventLog events;
+    imago_config cfg;
+    imago_config_init(&cfg);
+    cfg.payload_ip = "127.0.0.1";
+    cfg.payload_port = simulator.port();
+    cfg.local_port = freeUdpPort();
+    cfg.auto_start_video = false;
+    cfg.link_timeout_ms = 30000; // a link down here can only be the socket's
+    imago::Session session(cfg, &EventLog::callback, nullptr, &events);
+    REQUIRE(session.start() == 0);
+    REQUIRE(waitFor([&] { return events.has(IMAGO_EVENT_LINK_UP); }, 2000));
+    auto count = [&](imago_event_type type) {
+        int n = 0;
+        for (const auto& e : events.events()) {
+            if (e.type == type) ++n;
+        }
+        return n;
+    };
+    auto state = [&] {
+        imago_state s;
+        session.getState(s);
+        return s;
+    };
+
+    imago::SessionTestAccess::loseLinkSocket(session);
+    REQUIRE(waitFor([&] { return count(IMAGO_EVENT_LINK_DOWN) == 1; }, 1000));
+    for (const auto& e : events.events()) {
+        if (e.type == IMAGO_EVENT_LINK_DOWN) {
+            CHECK(e.result == IMAGO_ERR_SOCKET);
+        }
+    }
+    // Opened again by itself: the payload answers the next heartbeat and the link is up, with
+    // everything asked for anew as after any link up.
+    const auto heartbeatsBefore = simulator.received().heartbeats;
+    REQUIRE(waitFor([&] { return count(IMAGO_EVENT_LINK_UP) == 2; }, 3000));
+    CHECK(state().link_up);
+    CHECK(waitFor([&] { return simulator.received().heartbeats > heartbeatsBefore; }, 2500));
+    CHECK(count(IMAGO_EVENT_LINK_DOWN) == 1);
+
+    // Lost again right away: the cause may still be there, so the new socket waits its turn
+    // (250 ms here) instead of being opened at once, and the link comes back just the same.
+    const auto lostAt = std::chrono::steady_clock::now();
+    imago::SessionTestAccess::loseLinkSocket(session);
+    REQUIRE(waitFor([&] { return count(IMAGO_EVENT_LINK_DOWN) == 2; }, 1000));
+    CHECK_FALSE(state().link_up);
+    REQUIRE(waitFor([&] { return count(IMAGO_EVENT_LINK_UP) == 3; }, 4000));
+    CHECK(std::chrono::steady_clock::now() - lostAt >= std::chrono::milliseconds(240));
+    session.stop();
+    simulator.stop();
+}
+
 TEST_CASE("session: the link goes down when heartbeats stop") {
     Fixture f({}, [](imago_config& cfg) { cfg.link_timeout_ms = 300; });
     REQUIRE(waitFor([&] { return f.events.has(IMAGO_EVENT_LINK_UP); }, 2000));
@@ -1260,21 +1328,28 @@ TEST_CASE("session: gimbal through the autopilot's gimbal manager, once in contr
     CHECK(f.simulator.received().gimbal.empty());
     CHECK(f.simulator.received().managerSetpoints > 0);
 
-    // Recentre is the payload's own reset (GB_MODE 4), sent once, also under the manager: the
-    // Orus L ignores an angle of 0/0 (the identity quaternion; tests of 2026-10-27).
+    // Recentre is the payload's own reset (a NEUTRAL pulse in the setpoint's flags, software
+    // v307.54), through the manager too, never direct: the Orus L ignores an angle of 0/0 (the
+    // identity quaternion; tests of 2026-10-27). The pulse ends with setpoints without NEUTRAL,
+    // since PX4 keeps resending the last one.
     std::this_thread::sleep_for(std::chrono::milliseconds(300)); // the rate stop's repeats
     f.simulator.clearReceived();
     const uint32_t recentre = imago_gimbal_set_mode(f.session, IMAGO_GIMBAL_MODE_RESET);
     REQUIRE(recentre != 0);
-    REQUIRE(f.waitResult(recentre, result));
+    REQUIRE(f.waitResult(recentre, result, 2000));
     CHECK(result == IMAGO_RESULT_ACCEPTED);
     CHECK(waitFor([&] { return std::fabs(f.state().gimbal_yaw_deg) < 1.0f; }, 3000));
-    CHECK(f.simulator.received().managerSetpoints == 0);
-    int resets = 0;
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    CHECK(f.simulator.received().gimbal.empty());
+    const auto managerFlags = f.simulator.received().managerFlags;
+    REQUIRE(managerFlags.size() >= 2);
+    CHECK(std::count_if(managerFlags.begin(), managerFlags.end(), [](uint32_t flags) {
+              return (flags & GIMBAL_MANAGER_FLAGS_NEUTRAL) != 0;
+          }) == 1);
+    CHECK((managerFlags.back() & GIMBAL_MANAGER_FLAGS_NEUTRAL) == 0);
     for (const auto& p : f.simulator.received().params) {
-        resets += std::string(p.param_id, strnlen(p.param_id, sizeof(p.param_id))) == "GB_MODE";
+        CHECK(std::string(p.param_id, strnlen(p.param_id, sizeof(p.param_id))) != "GB_MODE");
     }
-    CHECK(resets == 1);
 
     // Release it.
     const uint32_t releaseId = imago_gimbal_take_control(f.session, false);
@@ -1324,33 +1399,125 @@ TEST_CASE("session: a point in the picture is sent once, even unanswered") {
     CHECK(points() == 2);
 }
 
-TEST_CASE("session: a recentre is settled by the gimbal, never resent") {
-    // The Orus L acknowledges GB_MODE about 2 s late; the gimbal's NEUTRAL flag comes first.
-    sim::OrusSimulator::Options options;
-    options.acknowledgeCommands = false;
-    Fixture f(options, [](imago_config& cfg) { cfg.command_timeout_ms = 40; });
-    REQUIRE(waitFor([&] { return f.state().gimbal_valid; }, 2000));
+namespace {
+
+int gbModeSets(const sim::OrusSimulator& simulator, uint32_t* lastValue = nullptr) {
+    int n = 0;
+    for (const auto& p : simulator.received().params) {
+        if (std::string(p.param_id, strnlen(p.param_id, sizeof(p.param_id))) == "GB_MODE") {
+            ++n;
+            if (lastValue != nullptr) {
+                std::memcpy(lastValue, p.param_value, sizeof(*lastValue));
+            }
+        }
+    }
+    return n;
+}
+
+int neutralSetpoints(const sim::OrusSimulator& simulator) {
+    int n = 0;
+    for (const auto& [ns, att] : simulator.received().gimbal) {
+        n += (att.flags & GIMBAL_DEVICE_FLAGS_NEUTRAL) != 0;
+    }
+    return n;
+}
+
+} // namespace
+
+TEST_CASE("session: the gimbal mode goes as setpoint flags (software v307.54 and later)") {
+    Fixture f;
+    REQUIRE(waitFor([&] { return f.state().gimbal_mode == IMAGO_GIMBAL_MODE_LOCK; }, 2000));
+    f.simulator.clearReceived();
 
     int32_t result = 99;
-    const uint32_t id = imago_gimbal_set_mode(f.session, IMAGO_GIMBAL_MODE_RESET);
-    REQUIRE(f.waitResult(id, result, 1000));
+    const uint32_t follow = imago_gimbal_set_mode(f.session, IMAGO_GIMBAL_MODE_FOLLOW);
+    REQUIRE(follow != 0);
+    REQUIRE(f.waitResult(follow, result, 2000));
+    CHECK(result == IMAGO_RESULT_ACCEPTED);
+    CHECK(f.state().gimbal_mode == IMAGO_GIMBAL_MODE_FOLLOW);
+    const auto sent = f.simulator.received().gimbal;
+    REQUIRE_FALSE(sent.empty());
+    const auto& first = sent.front().second;
+    CHECK(std::isnan(first.q[0]));
+    CHECK(first.angular_velocity_y == 0.0f);
+    CHECK(first.angular_velocity_z == 0.0f);
+    CHECK((first.flags & GIMBAL_DEVICE_FLAGS_YAW_LOCK) == 0);
+    CHECK(gbModeSets(f.simulator) == 0); // "must not be used" from v307 (command list v2.1.0)
+
+    // The payload's reset: one NEUTRAL setpoint, then the same without it.
+    f.simulator.clearReceived();
+    imago_gimbal_set_rate(f.session, 0, 20);
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    imago_gimbal_set_rate(f.session, 0, 0);
+    const uint32_t lock = imago_gimbal_set_mode(f.session, IMAGO_GIMBAL_MODE_LOCK);
+    REQUIRE(f.waitResult(lock, result, 2000));
+    CHECK(result == IMAGO_RESULT_ACCEPTED);
+    const uint32_t reset = imago_gimbal_set_mode(f.session, IMAGO_GIMBAL_MODE_RESET);
+    REQUIRE(f.waitResult(reset, result, 2000));
+    CHECK(result == IMAGO_RESULT_ACCEPTED);
+    CHECK(waitFor([&] { return std::fabs(f.state().gimbal_yaw_deg) < 1.0f; }, 2000));
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    CHECK(neutralSetpoints(f.simulator) == 1);
+    CHECK((f.simulator.received().gimbal.back().second.flags & GIMBAL_DEVICE_FLAGS_NEUTRAL) == 0);
+    CHECK(waitFor([&] { return f.state().gimbal_mode == IMAGO_GIMBAL_MODE_LOCK; }, 1000));
+    CHECK(gbModeSets(f.simulator) == 0);
+}
+
+TEST_CASE("session: the joystick never undoes a gimbal mode change") {
+    // The gimbal takes the mode from every setpoint's flags and reports it ~0.3 s later: a
+    // joystick that echoed the reported flags would keep asking for the old mode.
+    Fixture f;
+    REQUIRE(waitFor([&] { return f.state().gimbal_mode == IMAGO_GIMBAL_MODE_LOCK; }, 2000));
+    imago_gimbal_set_rate(f.session, 0, 10);
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    f.simulator.clearReceived();
+
+    int32_t result = 99;
+    const uint32_t follow = imago_gimbal_set_mode(f.session, IMAGO_GIMBAL_MODE_FOLLOW);
+    REQUIRE(f.waitResult(follow, result, 3000));
     CHECK(result == IMAGO_RESULT_ACCEPTED);
     std::this_thread::sleep_for(std::chrono::milliseconds(500));
-    int resets = 0;
-    for (const auto& p : f.simulator.received().params) {
-        resets += std::string(p.param_id, strnlen(p.param_id, sizeof(p.param_id))) == "GB_MODE";
+    CHECK(f.state().gimbal_mode == IMAGO_GIMBAL_MODE_FOLLOW);
+    int locked = 0;
+    for (const auto& [ns, att] : f.simulator.received().gimbal) {
+        locked += (att.flags & GIMBAL_DEVICE_FLAGS_YAW_LOCK) != 0;
     }
-    CHECK(resets == 1);
+    CHECK(locked == 0);
 
-    // Another gimbal mode waits 3 s for its slow acknowledgement before a resend.
+    // Nor does it repeat a reset: the gimbal reports NEUTRAL while it centres.
     f.simulator.clearReceived();
-    imago_gimbal_set_mode(f.session, IMAGO_GIMBAL_MODE_LOCK);
-    std::this_thread::sleep_for(std::chrono::milliseconds(1500));
-    resets = 0;
-    for (const auto& p : f.simulator.received().params) {
-        resets += std::string(p.param_id, strnlen(p.param_id, sizeof(p.param_id))) == "GB_MODE";
-    }
-    CHECK(resets == 1);
+    const uint32_t reset = imago_gimbal_set_mode(f.session, IMAGO_GIMBAL_MODE_RESET);
+    REQUIRE(f.waitResult(reset, result, 2000));
+    CHECK(result == IMAGO_RESULT_ACCEPTED);
+    std::this_thread::sleep_for(std::chrono::milliseconds(800));
+    CHECK(neutralSetpoints(f.simulator) == 1);
+    CHECK(f.state().gimbal_mode == IMAGO_GIMBAL_MODE_FOLLOW);
+    imago_gimbal_set_rate(f.session, 0, 0);
+}
+
+TEST_CASE("session: software before v307.54 gets GB_MODE once") {
+    sim::OrusSimulator::Options options;
+    options.gimbalModeByParam = true;
+    Fixture f(options);
+    REQUIRE(waitFor([&] { return f.state().gimbal_mode == IMAGO_GIMBAL_MODE_LOCK; }, 2000));
+    f.simulator.clearReceived();
+
+    int32_t result = 99;
+    const uint32_t follow = imago_gimbal_set_mode(f.session, IMAGO_GIMBAL_MODE_FOLLOW);
+    REQUIRE(f.waitResult(follow, result, 4000));
+    CHECK(result == IMAGO_RESULT_ACCEPTED);
+    CHECK(f.state().gimbal_mode == IMAGO_GIMBAL_MODE_FOLLOW);
+    uint32_t value = 99;
+    CHECK(gbModeSets(f.simulator, &value) == 1);
+    CHECK(value == IMAGO_GIMBAL_MODE_FOLLOW);
+
+    // A settings page that writes GB_MODE takes the same road.
+    f.simulator.clearReceived();
+    const uint32_t lock = imago_camera_set_param(f.session, "GB_MODE", IMAGO_GIMBAL_MODE_LOCK);
+    REQUIRE(f.waitResult(lock, result, 4000));
+    CHECK(result == IMAGO_RESULT_ACCEPTED);
+    CHECK(f.state().gimbal_mode == IMAGO_GIMBAL_MODE_LOCK);
+    CHECK(gbModeSets(f.simulator) == 1);
 }
 
 TEST_CASE("session: the radio's RSSI and SNR from the Herelink's RADIO_STATUS") {

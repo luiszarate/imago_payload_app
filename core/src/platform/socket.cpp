@@ -583,7 +583,9 @@ int waitReadable(std::span<const SocketHandle> fds, int timeoutMs, std::span<boo
     }
     int result = 0;
     for (size_t i = 0; i < count; ++i) {
-        if ((pfds[i].revents & (POLLIN | POLLERR | POLLHUP)) != 0) {
+        // POLLNVAL too (a descriptor closed under the wait): the read that follows reports
+        // the error, instead of a wait that returns at once with nothing to do, again and again.
+        if ((pfds[i].revents & (POLLIN | POLLERR | POLLHUP | POLLNVAL)) != 0) {
             if (map[i] < readable.size()) {
                 readable[map[i]] = true;
             }

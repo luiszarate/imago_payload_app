@@ -299,7 +299,9 @@ final class AppModel {
         disconnect()
         connectError = nil
         let currentGeneration = generation
-        video.setSmoothing(min(max(profile.videoSmoothingMs, 0), 500) > 0)
+        // A view-only session's frames come from the core's view buffer shortly before their
+        // turn (imago_config.video_buffer_ms), to be shown on time like smoothed ones.
+        video.setSmoothing(min(max(profile.videoSmoothingMs, 0), 500) > 0 || profile.viewOnly)
         let created = PayloadSession(profile: profile, videoSink: video) { [weak self] event in
             MainActor.assumeIsolated {
                 guard let self, self.generation == currentGeneration else { return }

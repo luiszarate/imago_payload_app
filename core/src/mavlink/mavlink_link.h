@@ -10,6 +10,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <shared_mutex>
 #include <string>
 
 namespace imago {
@@ -20,7 +21,7 @@ namespace imago {
 // sendto() on the caller's thread. There is no send queue, so a command leaves the device in
 // microseconds instead of waiting for a writer thread.
 //
-// Receiving (poll) must be called from a single thread.
+// Receiving (poll) must be called from a single thread, the one that also calls reopen().
 class MavlinkLink {
   public:
     using MessageHandler = std::function<void(const mavlink_message_t&)>;
@@ -30,7 +31,11 @@ class MavlinkLink {
     bool open(const net::Endpoint& remote, uint16_t localPort, uint8_t systemId,
               uint8_t componentId, std::string* error);
     void close();
-    bool isOpen() const { return socket_.isOpen(); }
+    bool isOpen() const;
+    // A new socket on the same local port after poll() reported an error (a system takes the
+    // sockets of an app it suspended; an interface goes away). The peer, a learned one too,
+    // and the sequence numbers stay. Senders on other threads are held off for the swap.
+    bool reopen(std::string* error);
 
     uint8_t systemId() const { return systemId_; }
     uint8_t componentId() const { return componentId_; }
@@ -45,14 +50,15 @@ class MavlinkLink {
     bool send(const mavlink_gimbal_device_set_attitude_t& m);
     bool send(const mavlink_gimbal_manager_set_attitude_t& m);
 
-    // One zero byte to the peer's `port` (9, discard, by default): traffic that keeps a phone or
-    // tablet's Wi-Fi radio awake, so it does not doze and get the downlink in bursts. The peer
-    // is the next hop that matters (with Herelink forwarding, the ground unit itself); the
-    // datagram is not MAVLink, not counted and not recorded. False until the peer is known.
-    bool sendKeepAwake(uint16_t port);
+    // One zero byte to `to`: traffic that keeps a phone or tablet's Wi-Fi radio awake, so it
+    // does not doze and get the downlink in bursts. Where it goes is the session's choice
+    // (session/keep_awake.h); the datagram is not MAVLink, not counted and not recorded.
+    // False for an invalid endpoint.
+    bool sendKeepAwake(const net::Endpoint& to);
 
     // Waits up to timeoutMs for datagrams, then parses everything pending and calls handler
-    // once per complete message. Returns the number of messages, or -1 on socket error.
+    // once per complete message. Returns the number of messages, or -1 on socket error (a
+    // closed socket is one: without waiting).
     int poll(int timeoutMs, const MessageHandler& handler);
 
     // Every packet sent and received is also handed to this recorder; nullptr stops it.
@@ -69,7 +75,11 @@ class MavlinkLink {
     void record(const uint8_t* packet, size_t length, const mavlink_message_t& message,
                 bool outgoing);
 
+    // Senders and the poll share the socket; open(), close() and reopen() take it alone, so
+    // a datagram never goes out on a descriptor that is being replaced.
+    mutable std::shared_mutex socketMutex_;
     net::UdpSocket socket_;
+    uint16_t localPort_ = 0;
     bool listenMode_ = false;
     net::Endpoint remote_; // guarded by txMutex_
     uint8_t systemId_ = 1;

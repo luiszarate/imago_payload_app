@@ -7,6 +7,7 @@
 #include "payload/payload_model.h"
 #include "session/aim_frame.h"
 #include "session/fine_aim.h"
+#include "session/gimbal_mode.h"
 #include "session/head_tracking.h"
 #include "session/media_manager.h"
 #include "util/stats.h"
@@ -109,7 +110,10 @@ class Session {
     void drainTelemetry();
     void handleForwarded(const mavlink_message_t& msg, int64_t nowNs);
     void onLinkUp(int64_t nowNs);
-    void onLinkDown();
+    // error and text: the cause when it is not the heartbeats' silence (IMAGO_ERR_SOCKET).
+    void onLinkDown(int32_t error = 0, const char* text = nullptr);
+    // The MAVLink socket failed: says so once, then opens it again, backing off. Network thread.
+    void recoverLink(int64_t nowNs, int waitMs);
     void sendDataIntervals();
     void periodicRequests(int64_t nowNs);
     void sendGimbalRate(float pitchDps, float yawDps, int64_t nowNs);
@@ -146,6 +150,7 @@ class Session {
     void onStreamUri(const std::string& uri, uint32_t streamId);
     void ensureVideoReceiver();
     bool running() const { return running_.load(std::memory_order_acquire); }
+    friend struct SessionTestAccess;
 
     // Tracked command: registered with the command manager and sent now. `registered` runs
     // with the request id after registration and before the send, so an answer can never
@@ -153,8 +158,15 @@ class Session {
     uint32_t sendTracked(CommandManager::Message message, int retries = -1,
                          const std::function<void(uint32_t)>& registered = {},
                          int64_t minWaitNs = 0);
-    // Settles a pending recentre from the gimbal's status (NEUTRAL flag, or at the nose).
-    void checkRecentre(int64_t nowNs);
+    // Gimbal mode (software v307.54: flags in every setpoint). Settles, resends or falls back
+    // to GB_MODE for the pending change, from the gimbal's status (network thread).
+    void serviceGimbalMode(int64_t nowNs);
+    // Sends the pending mode as a zero-rate setpoint, `times` times; neutral: the reset's pulse.
+    void sendModeSetpoint(int times, bool neutral = false);
+    // Flags every gimbal setpoint carries: the gimbal's own, with the mode of a pending change
+    // (or the reported one), never NEUTRAL outside a reset's pulse.
+    uint16_t setpointFlags() const;
+    void dropGimbalModeChange();
 
     // Config with owned strings.
     imago_config config_{};
@@ -218,9 +230,9 @@ class Session {
     std::atomic<bool> running_{false};
     std::mutex lifecycleMutex_;
 
-    // The GB_MODE 4 request the gimbal's status may settle, 0 = none.
-    std::mutex recentreMutex_;
-    uint32_t recentreRequest_ = 0;
+    // The gimbal mode change the gimbal's status settles. Never held while sending.
+    mutable std::mutex modeMutex_;
+    GimbalModeChange modeChange_;
 
     // Gimbal rate command: written by any thread, serviced by the network thread.
     std::mutex gimbalMutex_;
@@ -302,6 +314,16 @@ class Session {
     // Network thread timers.
     int64_t nextHeartbeatNs_ = 0;
     int64_t nextKeepAwakeNs_ = 0;
+    // The MAVLink socket failed and is not open again yet; when to try next, and how long to
+    // wait after that try. Network thread only.
+    bool linkBroken_ = false;
+    int64_t nextReopenNs_ = 0;
+    int64_t reopenWaitNs_ = 0;
+    int64_t reopenedAtNs_ = 0; // the last time it was opened again, 0 = never
+    int64_t nextTelemetryReopenNs_ = 0; // the forwarded stream's socket, the same way
+    // The host the video comes from, as an IPv4 address in host byte order (0 = none, or a
+    // name): where the Wi-Fi keep-awake goes when that is nearer than the MAVLink peer.
+    std::atomic<uint32_t> keepAwakeVideoHost_{0};
     int64_t nextStatsRecordNs_ = 0;
     mavlink_status_t statsStatus_{}; // network thread only
     int64_t nextStreamInfoNs_ = 0;

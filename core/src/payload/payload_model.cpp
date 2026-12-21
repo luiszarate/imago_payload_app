@@ -495,11 +495,22 @@ void PayloadModel::handleAutopilotTelemetry(const mavlink_message_t& msg, int64_
 void PayloadModel::tick(int64_t nowNs, std::vector<Notice>& notices) {
     std::lock_guard lock(mutex_);
     if (state_.link_up && nowNs - state_.last_heartbeat_ns > linkTimeoutNs_) {
-        state_.link_up = false;
-        state_.eo_zoom_level = 0; // unknown until the payload reports it again
-        panKnown_ = false;        // the gimbal may turn unseen meanwhile
+        forgetLink();
         notices.push_back({Notice::Kind::LinkDown, {}, 0});
     }
+}
+
+bool PayloadModel::dropLink() {
+    std::lock_guard lock(mutex_);
+    const bool wasUp = state_.link_up;
+    forgetLink();
+    return wasUp;
+}
+
+void PayloadModel::forgetLink() {
+    state_.link_up = false;
+    state_.eo_zoom_level = 0; // unknown until the payload reports it again
+    panKnown_ = false;        // the gimbal may turn unseen meanwhile
 }
 
 void PayloadModel::snapshot(int64_t nowNs, imago_state& out) const {

@@ -250,7 +250,8 @@ software), `IMAGO_FFMPEG_LOG=1`.
 1. Nada de UI ni código de plataforma dentro de `core/`; sockets, hilos y reloj pasan por
    `core/src/platform/`.
 2. La API pública es C puro: sin excepciones ni tipos C++.
-3. Las rutas críticas no bloquean.
+3. Las rutas críticas no bloquean ni encolan. La única cola de video es el buffer de visor
+   (§8.1), que solo existe en una sesión `view_only`: quien opera nunca la tiene.
 4. Toda lógica de protocolo vive en el core, nunca en Swift, Kotlin o QML: así se prueba una
    vez y vale para las tres apps.
 
@@ -316,17 +317,19 @@ tracker, objetivo pitch/yaw y error).
 
 | Módulo | Responsabilidad |
 | --- | --- |
-| `mavlink/mavlink_link` | Socket UDP, modo directo/escucha, aprendizaje del peer, contadores, keep-awake |
+| `mavlink/mavlink_link` | Socket UDP, modo directo/escucha, aprendizaje del peer, contadores, keep-awake, reapertura del socket (`reopen`) |
 | `mavlink/tlog_writer` | Grabación `.tlog` en su propio hilo |
 | `payload/orus_protocol` | Funciones **puras**: constructores de mensajes y decodificadores (parámetros, índices de datos, detecciones, tablas de zoom y de paletas IR) |
 | `payload/payload_model` | Estado del payload a partir de los mensajes recibidos; caducidad de datos |
 | `payload/radio_link` | **Pura**: `RADIO_STATUS` del Herelink a dBm (magnitud bajo 128, dBm con signo arriba; 0 y 255 sin lectura), nivel por SNR y RSSI, el peor nivel retenido 3 s y "perdido" a los 5 s sin mensaje (`RadioLink`, sin reloj propio; `PayloadModel` lo tiene bajo su candado). Pruebas en `test_radio_link.cpp` |
 | `payload/command_manager` | Comandos con ACK: emparejado por ID de comando o de parámetro, reintentos con timeout adaptativo (2 × RTT + 100 ms), espera mínima por comando (`minWaitNs`) y cierre por otra evidencia (`complete`) |
 | `rtsp/`, `rtp/` | Cliente RTSP propio (UDP con caída a TCP), SDP, depacketizer H.264/H.265 |
-| `video/video_receiver`, `lag_tracker` | Entrega de cuadros, medición de retraso, reinicio de sesión, suavizado |
+| `video/video_receiver`, `lag_tracker` | Entrega de cuadros, medición de retraso, reinicio de sesión, suavizado, buffer de visor |
+| `video/playout_delay` | **Pura**: cuándo se muestra cada cuadro del buffer de visor (retraso que sigue al enlace, entre 150 ms y el límite). Pruebas en `test_util.cpp` |
 | `web/http_client`, `orus_web`, `orus_media` | HTTP/1.1 propio (streaming, `Range`, `HEAD`, chunked); formularios de la página de ajustes; lista de media, nombres, fechas, miniatura EXIF y vuelos (funciones puras) |
 | `session/head_tracking` | Controlador **puro** del head tracking: poses, offset, filtro, lazo cerrado por tasa o setpoints por ángulo; `Session` le pasa la actitud del gimbal en cada vuelta del hilo de red y envía lo que devuelve |
 | `session/` | `Session` (orquesta todo), `MediaManager` (archivos del payload), `capi.cpp` (frontera C, nunca deja escapar excepciones) |
+| `session/keep_awake` | **Pura**: a dónde va el datagrama de "Keep Wi-Fi awake" (`keepAwakeTarget`). Pruebas en `test_util.cpp` |
 
 ## 6. Protocolo de la Orus L
 
@@ -564,8 +567,71 @@ espacio de referencia tanto del panel como del yaw de la cabeza.
   opening the NAT".
 - **Suavizado** (`video_smoothing_ms`, 0/50/100/200 ms por perfil): reparte en su ritmo los
   cuadros que llegan en ráfaga, a cambio de hasta ese retraso (`display_delay_ns`).
-- **Keep Wi-Fi awake**: un datagrama de 1 byte cada 33 ms al puerto discard del peer MAVLink
-  para que el Wi-Fi de la tablet no dormite (ráfagas de ~410 ms vistas en un iPad).
+- **Buffer de visor** (`video_buffer_ms`; 0 = automático: 1000 ms en una sesión `view_only`,
+  ninguno en las demás). Vuelos del 2026-12-01 (Herelink → Beryl → Wi-Fi,
+  `docs/protocol/orus-l.md`): el hueco más largo entre cuadros en cada ventana de 2 s fue de
+  220–416 ms en la mediana, ~650 ms en el percentil 99 y más de 1 s en el 0.2 %; un suavizado
+  de 150 ms cubre entre el 3 y el 13 % de esas ventanas, un buffer de 1 s casi todas. Con el
+  buffer, `VideoReceiver::deliverFrame` no entrega: `holdFrame` copia el cuadro (el
+  depacketizer reutiliza su memoria) y `PlayoutDelay::schedule` le da su turno: el instante
+  en que habría llegado sin pausas (llegada − retraso del `LagTracker`) más el retraso
+  objetivo. El objetivo es la mayor tardanza reciente (retraso + transferencia del cuadro) más
+  60 ms, entre 150 ms y el límite; sube en el acto, se sostiene mientras sigan llegando pausas
+  parecidas (30 s) y luego baja 10 ms por segundo, que equivale a reproducir un 1 % más rápido.
+  Un cuadro más tardío que el objetivo sale al llegar su último paquete. `releaseHeld` corre
+  en el mismo hilo de video, dentro del lazo de la sesión (que duerme solo hasta el siguiente
+  turno, `waitMs`), y entrega cada cuadro 40 ms antes de su turno con el resto en
+  `display_delay_ns`: el decodificador tiene tiempo y la plataforma lo coloca en un refresco
+  con el mismo mecanismo del suavizado (línea de tiempo de `AVSampleBufferDisplayLayer` en
+  iOS, que `AppModel.connect` activa también en View only; `releaseOutputBufferAtTime` en
+  Android y Quest; hilo presentador en escritorio). El core guarda cuadros comprimidos (1 s
+  son unos 500 kB), nunca imágenes decodificadas: MediaCodec no tiene 30 buffers de salida.
+  Con el buffer activo el suavizado no se usa, la guardia de retraso solo reinicia la sesión
+  más allá del límite + 500 ms (`maxLagNs()`), y tras perder paquetes no se entrega nada
+  hasta el siguiente cuadro clave limpio, con el mismo tope de 3 s del depacketizer para
+  codificadores que solo refrescan intra. En una sesión que opera esa retención no existe:
+  con un cuadro clave cada ~2 s, una imagen dañada pero viva sirve más que una quieta. Al
+  terminar la sesión RTSP lo que quedaba en el buffer se descarta. Estado:
+  `video_buffer_delay_ms` y `video_keyframe_interval_ms` (por el reloj RTP); son cifras de
+  diagnóstico: las apps no las muestran en el HUD, quedan en el `.tlog` detallado como
+  `vid_buf_ms` y `vid_key_ms`. Pruebas: "playout delay" en `test_util.cpp` y las tres "view
+  buffer" de `test_video.cpp` (`RtspServer::Options::burstFrames`, `setUdpPaused`).
+- **Orden de presentación en escritorio** (`VideoDecoder::deliver` / `presentLoop` /
+  `show`): una imagen programada y la siguiente "inmediata" llegaban al `QVideoSink` por dos
+  hilos y podían cruzarse (un cuadro atrás y adelante en pantalla, con suavizado activo).
+  Ahora, mientras el presentador entrega una (`presenting_`), las siguientes hacen cola
+  detrás, y `show` descarta cualquier imagen más vieja que la ya mostrada (`sequence`).
+  El temporizador de 1 ms de Windows ya estaba (`SystemIntegration.cpp`, `TimerResolution`
+  del core).
+- **Keep Wi-Fi awake**: un datagrama de 1 byte cada 33 ms a un puerto discard para que el
+  Wi-Fi de la tablet no dormite (ráfagas de ~410 ms vistas en un iPad). Solo tiene que salir
+  por el radio del dispositivo, así que va al salto más cercano (`keepAwakeTarget`, pura, en
+  `session/keep_awake.h`): en modo escucha, el peer MAVLink (la unidad de tierra que
+  reenvía); si no, el host del video cuando su URL trae una IPv4 privada (el Beryl, la unidad
+  de tierra del Herelink), y solo a falta de eso el peer MAVLink (un host de video en el
+  mismo equipo, 127.x, no cuenta si hay peer: no despierta ningún radio). Antes, con **Payload IP**,
+  el datagrama cruzaba el radio hasta la Orus L 30 veces por segundo. Un servidor con
+  dirección pública (un relay) nunca lo recibe, un nombre de host no se resuelve para esto, y
+  nunca va al puerto RTP/RTCP del stream (eso congeló el video del Herelink, 2026-10-14).
+  `Session::startVideo` guarda el host (`keepAwakeVideoHost_`). Pruebas: "keep-awake target"
+  en `test_util.cpp`, "Wi-Fi keep-awake goes to the video host while no MAVLink peer is
+  known" y "never touches the RTSP server" en `test_video.cpp`.
+- **Socket MAVLink que falla** (`Session::recoverLink`, `MavlinkLink::reopen`): si `poll`
+  devuelve error (el sistema le quitó el socket a una app suspendida, una interfaz que
+  desaparece), el hilo de red ya no termina, que era dejar la sesión muerta con `link_up`
+  congelado en verdadero. Ahora avisa una vez (`IMAGO_EVENT_LINK_DOWN` con
+  `IMAGO_ERR_SOCKET`), marca el enlace caído en el modelo (`PayloadModel::dropLink`) y
+  reabre el socket en el mismo puerto local: de inmediato y luego con esperas que se doblan
+  de 250 ms a 2 s. Si el socket nuevo vuelve a fallar antes de 10 s (la causa sigue ahí), las
+  esperas continúan donde iban y no se repite el aviso, para que un socket que abre pero no
+  funciona no ponga al hilo a girar en vacío. Al contestar el payload llega un `LINK_UP`
+  normal, con todo lo que se pide tras cualquier enlace. El peer aprendido y los números de
+  secuencia se conservan. El socket de la telemetría reenviada se reabre por su cuenta
+  cuando su lectura da error (`drainTelemetry`, como mucho cada 2 s). Como los comandos se envían desde el hilo
+  de quien los pide, el socket va tras un `shared_mutex`: los envíos lo comparten y el cambio
+  lo toma solo. Las apps no tienen que hacer nada. Prueba: "a MAVLink socket that fails is
+  opened again and the link comes back" en `test_session.cpp` (`SessionTestAccess` cierra el
+  socket por debajo).
 - **Lugar del video (iOS)**: la cámara dibuja su OSD en el borde izquierdo de la imagen, bajo
   el riel de cámara. Con `AppModel.videoClearOfCameraRail` (opción "Keep the picture clear of
   the camera rail", `UserDefaults` `ui.videoClearOfCameraRail`, activada por defecto)
@@ -615,14 +681,29 @@ espacio de referencia tanto del panel como del yaw de la cabeza.
   "nadie" sin que el operador lo haya soltado (cada 5 s como mucho; `keepGimbalControl` en
   `AppModel.swift`, `AppModel.kt` y `desktop/src/app/AppModel.cpp`); si lo tiene una
   estación de tierra (255 o componente 190), avisa y no lo toma. Lo devuelve al desconectar.
-- "Center" (`IMAGO_GIMBAL_MODE_RESET`) es siempre `GB_MODE` = 4, el reset propio del payload,
-  en los tres protocolos: la Orus L ignora el ángulo 0/0 (el cuaternión identidad) por
-  cualquier camino (pruebas del 2026-10-27, `docs/pruebas/centrado-en-tierra.md`). Se manda
-  **una sola vez** y lo da por aceptado el propio gimbal: la bandera NEUTRAL de
+- Modo del gimbal (software del payload v307.54 en adelante; lista de comandos v2.1.0 de
+  Gremsy): ya no es `GB_MODE` sino los `flags` de `GIMBAL_DEVICE_SET_ATTITUDE`, y el gimbal los
+  toma de **cada** orden. `imago_gimbal_set_mode` (y `imago_camera_set_param("GB_MODE", …)`)
+  manda una orden de velocidad cero con los flags del modo (`orus::gimbalModeFlags`): por el
+  gimbal manager de PX4 si la app lo tiene, si no directo al gimbal. No hay acuse: lo confirma
+  el estado del gimbal (`GimbalModeChange` en `core/src/session/gimbal_mode.*`, puro, y
+  `Session::serviceGimbalMode`); se reenvía cada 0.5 s, a los 2 s sin confirmar manda `GB_MODE`
+  una vez (software anterior a v307.54) y a los 6 s da *timeout*. El resultado llega como
+  `IMAGO_EVENT_PARAM_RESULT` de `"GB_MODE"`, como antes, y no entra en el RTT medido.
+  Mientras el cambio está pendiente, toda orden de movimiento lleva el modo nuevo y nunca
+  `NEUTRAL` (`Session::setpointFlags`): repetir los flags reportados pediría el modo viejo o
+  volvería a centrar. Pruebas: `test_gimbal_mode.cpp` y en `test_session.cpp` `the gimbal mode
+  goes as setpoint flags…`, `the joystick never undoes a gimbal mode change` y `software before
+  v307.54 gets GB_MODE once`; `orus-sim` simula el software nuevo (modo por flags, visible
+  0.3 s después) y con `--gimbal-mode-param` el anterior.
+- "Center" (`IMAGO_GIMBAL_MODE_RESET`) es el reset propio del payload en los tres protocolos:
+  la Orus L ignora el ángulo 0/0 (el cuaternión identidad) por cualquier camino (pruebas del
+  2026-10-27, `docs/pruebas/centrado-en-tierra.md`). Es un pulso: `NEUTRAL` en una orden y, a
+  los 100 ms, la misma sin él (tres veces, porque PX4 repite la última orden que recibió).
+  Nunca se reenvía y lo da por aceptado el propio gimbal: la bandera NEUTRAL de
   `GIMBAL_DEVICE_ATTITUDE_STATUS` (~0.3 s) o una actitud a ≤3° de pitch y ≤5° de yaw de la
-  nariz (`Session::checkRecentre`, `CommandManager::complete`), porque el acuse llega ~2 s
-  tarde. Los demás `GB_MODE` esperan 3 s antes de reenviarse (`kGimbalModeAckWaitNs`, el
-  `minWaitNs` de `CommandManager::add`) y su acuse no entra en el RTT medido.
+  nariz. Sin verificar en la Orus L actualizada: ver "Gimbal mode" en
+  `docs/protocol/orus-l.md`.
 - Solo cuentan como payload los componentes (26, cámara 100–105, gimbal) del sistema que
   anuncia el *payload manager* (26): la cámara del Herelink (42/100) ya no recibe comandos de
   cámara ni mantiene el enlace (`PayloadModel::isPayloadSender`). Antes de oír al 26 cuenta
@@ -1085,7 +1166,7 @@ app grabadas en el `.tlog`.
 `tools/tlog-gimbal.py logs/*.tlog [--from S] [--to S] [--ours COMPID]` pone en orden lo que se le mandó al
 gimbal y lo que hizo: setpoints por ángulo de `GIMBAL_MANAGER_SET_ATTITUDE` y
 `GIMBAL_DEVICE_SET_ATTITUDE` (las tasas solo cuando cambian), `DO_MOUNT_CONTROL`,
-`DO_GIMBAL_MANAGER_CONFIGURE`, `GB_MODE`/`RC_MODE` y sus acuses, quién tiene el gimbal manager
+`DO_GIMBAL_MANAGER_CONFIGURE`, `GB_MODE`/`RC_MODE` y sus acuses, los flags de modo, quién tiene el gimbal manager
 y la actitud del gimbal dos veces por segundo. Al final, para cada ángulo o reset que mandamos,
 dónde estaba el gimbal antes y 3 s después (el pitch es la señal limpia: el yaw contra la nariz
 también cambia cuando el avión gira). Se escribió para la prueba de
@@ -1185,6 +1266,24 @@ tuning (Claude Docs, sección "Prueba de giro lento").
 
 ## 13. Pendientes y puntos sin verificar
 
+- Buffer de visor (§8.1): probado contra `orus-sim`, no en campo. Falta verlo con el Herelink
+  y el Beryl reales en iOS, Android, Windows y Quest (fluidez, `vid_buf_ms` en el `.tlog`,
+  que el retraso baje tras un rato tranquilo) y decidir si en View only conviene además RTSP por
+  TCP desde MediaMTX (hoy queda como opción manual del perfil: directo contra el Herelink
+  TCP dio congelamientos repetidos en 2026-11).
+- Saltos de cuadros adelante y atrás en Windows cuando la señal se degrada (reportado
+  2026-12-01, no reproducido): FFmpeg por software no reordena tras un cuadro perdido
+  (comprobado con una muestra del stream); queda por probar en la PC `IMAGO_HWDEC=0`, por si
+  es el decodificador por GPU reutilizando una superficie vieja como referencia.
+- Fase 3 del enlace (2026-12-02), probada solo contra `orus-sim`: que "Keep Wi-Fi awake"
+  hacia el Beryl o la unidad de tierra quite los baches del iPad igual que hacia el payload
+  (el puerto 9 del Beryl contesta ICMP "port unreachable"; no debería importar), y que la
+  reapertura del socket MAVLink cubra el caso real de iOS al volver de segundo plano (no se
+  ha visto en campo qué error da ahí el socket).
+- Aplazados por falta de evidencia en los vuelos del 2026-12-01: ventana de reordenamiento
+  en el depacketizer (ahora se graba `vid_late` para saber si hay paquetes desordenados),
+  sondeo RTSP durante un bache (no hubo ninguno de 5 s) y reinicio de sesión sin corte (4
+  reinicios en 27 min, 1–2 s cada uno; dos sesiones a la vez contra el Herelink sin probar).
 - Pruebas de campo de Android y escritorio contra una Orus L real (lista en
   `pending-android-desktop.md`, sección 4).
 - App de Mac: primera ejecución en una Mac (ventana redimensionable, sentido de la rueda,

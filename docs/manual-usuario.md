@@ -96,7 +96,7 @@ Campos de un perfil:
 | **Smoothing** | Muestra a su ritmo los cuadros que llegan en ráfagas, a cambio de hasta ese retraso (50–200 ms). **Off** = mínima latencia |
 | **Advanced** › **Gimbal commands** | **Autopilot gimbal manager** (el gimbal se mueve a través de PX4; la app pide el control al conectar; **predeterminado** desde el 2026-11-30), **Gimbal v2 (direct)** (directo al gimbal, sin autopiloto de por medio), **Mount control** (protocolo antiguo). Al abrir la versión nueva, los perfiles que estaban en *Gimbal v2 (direct)* (el predeterminado anterior) pasan una sola vez a *Autopilot gimbal manager*; si se vuelve a elegir *direct*, se respeta. El perfil del simulador en el mismo equipo sigue en *direct* |
 | **Set RC mode to standard** | Pone el RC de la Orus L en modo estándar al conectar |
-| **Keep Wi-Fi awake (experimental)** | Envía un paquete diminuto 30 veces por segundo para que el Wi-Fi de la tablet no dormite y entregue video a saltos. Apagarlo si el video se congela |
+| **Keep Wi-Fi awake (experimental)** | Envía un paquete diminuto 30 veces por segundo para que el Wi-Fi de la tablet no dormite y entregue video a saltos. El paquete va al equipo más cercano (el router o la unidad de tierra del Herelink de donde viene el video), no al payload: no ocupa el enlace de radio. Apagarlo si el video se congela |
 
 Los cambios se aplican la próxima vez que se conecta.
 
@@ -112,6 +112,19 @@ En la PC, `--view-only` en la línea de comandos hace lo mismo solo para esa eje
 visor VR no aparecen los rieles, la píldora **PAYLOAD** ni los botones de la barra térmica, el
 head tracking no arranca y los controles solo despejan la vista y colocan la pantalla.
 
+**Video con buffer en View only.** Un equipo que solo mira no necesita el video al instante,
+así que lo muestra con un pequeño retraso a cambio de verlo fluido: guarda los cuadros y los
+enseña a su ritmo, de modo que las pausas cortas del enlace (un Wi-Fi que dormita, un bache
+del radio) no se notan. El retraso se ajusta solo: unos 150 ms con un enlace parejo, crece de
+inmediato hasta cubrir la pausa más larga que haya visto y vuelve a bajar despacio cuando el
+enlace lleva un rato tranquilo; nunca pasa de 1 s. Si se pierden paquetes, la imagen se queda
+quieta hasta el siguiente cuadro completo en lugar de verse rota. No hay nada que configurar
+y no aplica al equipo que opera: sin **View only** el video se muestra siempre al llegar. Por
+eso, **no apunte ni dispare un seguimiento mirando una pantalla View only**: va hasta 1 s por
+detrás. Funciona igual en iPad, Android, PC y el visor VR. El retraso que aplica en cada
+momento no se muestra en pantalla: queda en la grabación detallada (`.tlog`) para revisarlo
+después.
+
 ### Conectar y desconectar
 
 1. Elija el perfil en el panel central y toque **Connect**.
@@ -121,6 +134,56 @@ head tracking no arranca y los controles solo despejan la vista y colocan la pan
 4. Para desconectar, toque la **X** de la barra superior.
 
 Si la app pasa a segundo plano (iOS), se desconecta y vuelve a conectar sola al regresar.
+
+### Inicio rápido con Herelink y un router propio
+
+Para el montaje con un router de viaje (probado con un GL.iNet Beryl AX) cableado por USB al
+Herelink de tierra, que da su propio Wi-Fi de 5 GHz a las tablets, la PC y el visor, y reparte
+el video con MediaMTX. Las direcciones son las de fábrica de ese montaje: router
+`192.168.8.1`, Herelink `192.168.42.129`, Orus L `192.168.144.240`.
+
+**Una sola vez, en cada equipo.** Duplicar el perfil **Orus L · Herelink** y dejar:
+
+| Campo | Valor |
+| --- | --- |
+| **Payload (MAVLink)** | **Payload IP**, `192.168.144.240`, puerto 14566 |
+| **Video (RTSP)** | `rtsp://192.168.8.1:8554/herelink` (el video que reparte el router; `herelink` es el nombre que se le dio al path en MediaMTX) |
+| **Transport** | **Auto** |
+| **Aircraft telemetry (UDP 14550)** | Encendido |
+| **View only** | Apagado solo en el equipo de quien opera la cámara; encendido en los demás |
+
+Con **Payload IP** a través del router los datos del payload pueden llegar más despacio y con
+pausas (reportado el 2026-12-16: el recuadro de seguimiento unas 6 veces por segundo, contra
+18 con **Listen (forwarded)**). Si el router ya redirige el puerto UDP 14550 hacia el equipo
+del operador, en ese equipo conviene un perfil **Listen (forwarded)**. Ver "el recuadro de
+seguimiento va a saltos" en la sección 13.
+
+**En cada salida, en este orden:**
+
+1. Encender el router y esperar un minuto a que arranque.
+2. Encender el Herelink y comprobar en su pantalla que hay enlace con el avión y video.
+3. Conectar el cable USB del Herelink al router y activar **USB tethering** en el Herelink.
+4. Conectar cada equipo al Wi-Fi del router (no al hotspot del Herelink); en tablets y
+   teléfonos con SIM, apagar los datos móviles.
+5. Abrir `http://192.168.8.1:8889/herelink` en un navegador: debe verse el video. Si no, el
+   problema está antes de la app (tethering o MediaMTX).
+6. En el equipo del operador, elegir el perfil y tocar **Connect**: nombre del perfil con el
+   tiempo de respuesta (no "waiting for payload"), video, y en el HUD transporte UDP.
+7. Mover el gimbal y hacer zoom. Si el gimbal no responde, **TAKE CONTROL**; si sigue sin
+   moverse, cambiar **Gimbal commands** a **Gimbal v2 (direct)** y reconectar.
+8. Conectar los demás equipos con su perfil **View only**: ven video y HUD, y arriba dice
+   **View only**.
+9. Dejar todos los equipos un minuto con video a la vez, sin congelamientos, antes de despegar.
+
+**Si algo no sale:**
+
+| Qué se ve | Dónde mirar |
+| --- | --- |
+| No hay video ni en el navegador (paso 5) | Tethering inactivo, o el router arrancó con el cable ya puesto: desconectar y reconectar el USB |
+| Hay video pero "waiting for payload" | En oficina, el router tiene otra salida a internet y manda por ahí lo de la Orus L: ver "Detrás de un router propio hay video pero la Orus L no responde" en la sección 13 |
+| El mapa dice "No aircraft position" y no hay cifras del avión | El router no deja pasar la telemetría que reenvía el Herelink (puerto UDP 14550): ver la sección 13 |
+| Dos equipos mueven la cámara a la vez o el gimbal brinca | Solo un equipo sin **View only** |
+| El recuadro de seguimiento va a saltos, o el zoom y la distancia láser tardan en actualizarse | Con **Payload IP** a través del router los datos del payload llegan más lentos: ver "el recuadro de seguimiento va a saltos" en la sección 13 |
 
 ## 4. La pantalla de operación
 
@@ -242,10 +305,14 @@ Riel derecho:
 - **Joystick**: mueve el gimbal; más desviación = más velocidad. La velocidad baja
   automáticamente al acercar el zoom.
 - **Mode**: **Lock** (la cámara mantiene su rumbo aunque el avión gire), **Follow** (sigue la
-  nariz del avión), **Mapping** (mira hacia abajo), **Off**.
+  nariz del avión), **Mapping** (mira hacia abajo), **Off**. Con el software del payload de
+  diciembre de 2026 (v307.54 o posterior) el modo viaja en cada orden de movimiento: si
+  QGroundControl u otra app también mueve el gimbal, puede cambiarle el modo. Si el modo no
+  queda como lo eligió, revise que nada más esté mandando órdenes al gimbal.
 - **Center**: vuelve el gimbal al frente (pitch y yaw a 0) con el reset propio del payload,
   en unos 3 s, con cualquier opción de **Gimbal commands** y aunque la app no tenga el control
-  del gimbal manager. La etiqueta del resultado sale en cuanto el gimbal empieza a centrar.
+  del gimbal manager (entonces va directo al gimbal). La etiqueta del resultado sale en cuanto
+  el gimbal empieza a centrar.
   En **Follow**, la Orus L vuelve a inclinarse sola despacio (~0.3°/s) hasta unos −16° en el
   minuto siguiente; en **Lock** se queda al frente (pruebas en tierra del 2026-10-27).
 - **P / Y**: inclinación y giro actuales; Y en ámbar cerca del tope de ±320°, con un aviso
@@ -563,6 +630,8 @@ al terminar.
 | No conecta; "Network is unreachable" (iOS) | Permitir **Red local** para la app en los Ajustes de iOS |
 | "waiting for payload" no cambia | Verificar estar en el Wi-Fi de Herelink, la IP y el puerto del perfil; probar el modo **Listen (forwarded)** |
 | Detrás de un router propio (p. ej. un Beryl AX cableado al Herelink), **Listen (forwarded)** se queda en "waiting for payload" | El reenvío de MAVLink del Herelink llega al router y este no lo pasa a los dispositivos (reportado el 2026-11-17). Usar **Payload IP** con la IP de la Orus L. Falta entonces lo que venía del autopiloto: altitud, velocidades, batería y posición del avión (las cifras y el mapa), su parte del `.tlog`, y **Autopilot gimbal manager**. Para recuperar la telemetría en un dispositivo, redirigir en el router el puerto UDP 14550 hacia él (sin verificar): con un perfil **Payload IP** y **Aircraft telemetry** encendido (en el visor siempre), la app la escucha en ese puerto |
+| Detrás de un router propio hay video pero la Orus L no responde: "waiting for payload" con **Payload IP**, no abre su página web ni **Media**, **ISO** no aparece | El router tiene además otra salida a internet (la red de la oficina por cable o por Wi-Fi) y manda por ella todo lo que va a la red de la Orus L (`192.168.144.x`), que está detrás del Herelink; el video sí llega porque la red del Herelink la tiene conectada directamente (visto el 2026-12-01 con un Beryl AX: el camino hacia `192.168.144.240` salía por la red de oficina). En campo no ocurre, porque el Herelink es la única salida. En oficina: desconectar el router de la otra red, o añadirle una ruta fija para `192.168.144.0/24` hacia el Herelink (`192.168.42.129` con USB tethering); con la ruta, la Orus L respondió enseguida. Una ruta añadida a mano por SSH se pierde al reiniciar el router |
+| Detrás de un router propio, con **Payload IP** el recuadro de seguimiento va a saltos, los datos del payload tardan o la Orus L deja de responder por ratos | Reportado el 2026-12-16 con un Beryl AX: con **Listen (forwarded)** el recuadro del tracker llegaba unas 18 veces por segundo (lo normal son 20) y con **Payload IP** unas 6, con silencios; otras veces no llegaba nada. La causa no está confirmada. Qué probar, en este orden: dejar un solo equipo conectado con **Payload IP** y cerrar la app en los demás, también en los **View only** (todos salen del router con la misma dirección y puede que el payload reparta sus mensajes entre ellos), y ver si el recuadro vuelve a ir fluido; en el equipo del operador, un perfil **Listen (forwarded)** con el puerto UDP 14550 redirigido en el router hacia él. Para dejar constancia, grabar cada prueba con **Detailed log** y **Record log** (sección 12) |
 | "No aircraft position" en el mapa, o no aparecen las cifras del avión | Con **Payload IP**, encender **Aircraft telemetry** en el perfil y reconectar; si sale "No aircraft telemetry: port 14550 cannot be opened", otra app del equipo (una estación de tierra) tiene ese puerto. Con **Listen (forwarded)** la telemetría llega sola si el autopiloto la manda por ese enlace |
 | El mapa es una cuadrícula ("No map stored here") | No hay mosaicos guardados para esa zona o ese zoom: descargarlos en **Settings › Map › Offline map** con internet |
 | El chip de radio está en ámbar o rojo | El enlace del Herelink se está degradando: acercar el avión, revisar antenas y su orientación. El rojo (SNR bajo 3 dB) es lo que se vio antes de cada corte en el vuelo del 2026-11-17 |
@@ -570,13 +639,14 @@ al terminar.
 | No aparece el chip de radio | No llega el reporte del Herelink: con **Payload IP**, encender **Aircraft telemetry** (lo trae el mismo reenvío); detrás de un router propio, ver la fila del router |
 | "AI detection is on, but no boxes reach the app on this link" | Las cajas de detección no llegan por ese enlace (Herelink con reenvío de PX4, 2026-11-13). Probar la conexión directa a la Orus L |
 | Hay control pero no video | Revisar la URL RTSP; probar **Transport** = TCP; en Android, que los datos móviles no estén tomando la ruta (la app se ata a la red del payload); en Windows, permitir la app en el firewall para redes privadas (si bloquea UDP entrante, "Video over TCP: UDP did not get through" es correcto) |
-| Video a saltos | Mirar "Frame gaps" en el HUD; probar **Smoothing** 50–200 ms o **Keep Wi-Fi awake**; en laptops, desactivar el ahorro de energía del Wi-Fi |
+| Video a saltos | Mirar "Frame gaps" en el HUD; probar **Smoothing** 50–200 ms o **Keep Wi-Fi awake**; en laptops, desactivar el ahorro de energía del Wi-Fi. En los equipos que solo miran, usar un perfil **View only**: su buffer cubre pausas de hasta 1 s |
 | "VIDEO FROZEN" o "VIDEO RECONNECTING…" repetidos | El enlace deja de entregar video por ratos (prueba 2026-11: por Herelink, tanto en Wi-Fi como en USB tethering). Bajar el bitrate en **Settings › Stream**; en Windows con tethering USB, quitar el ahorro de energía del adaptador RNDIS en el Administrador de dispositivos; grabar un `.tlog` con **Detailed log** y mirar "Frame gaps" en el HUD para el análisis |
 | "Video: no RTP over UDP, opening the NAT" unos 3 s después de conectar | El primer intento no recibió video. Es lo esperado cuando hay un router propio (con NAT) entre el dispositivo y el Herelink: la app envía un paquete pequeño al servidor de video para que el router deje entrar la respuesta, y el video debe aparecer enseguida por UDP. Si después sale "Video over TCP: UDP did not get through", no funcionó. Si a partir de ese mensaje el video se detiene una y otra vez, poner **Transport** = TCP y reportarlo: no está verificado que el Herelink tolere ese paquete |
 | "Video over TCP: UDP did not get through" | Solo sale una vez por conexión y solo si UDP nunca entregó nada, ni siquiera tras intentar abrir el NAT: algo bloquea UDP entrante (firewall, red). Con TCP el video funciona pero cada pérdida se vuelve retraso |
 | "VIDEO … BEHIND" frecuente / "Video keeps falling behind" | El enlace no soporta el bitrate: bajarlo en **Settings › Stream** |
 | El gimbal no se mueve | Revisar **Gimbal commands** del perfil; con *Autopilot gimbal manager*, tomar el control (**TAKE CONTROL**). Si alguien tocó las palancas o la rueda del Herelink, el autopiloto se queda con el control: tomarlo otra vez |
 | El gimbal gira solo o brinca entre dos posiciones | Hay dos fuentes mandándole órdenes. No usar *Gimbal v2 (direct)* cuando el gimbal está detrás del autopiloto como gimbal manager (el autopiloto le sigue mandando su última orden), y no usar la app y `imago-cli` a la vez (usan la misma identidad). **CENTER** lo regresa (prueba del 2026-11-09) |
+| El gimbal cambia solo entre **Lock** y **Follow**, o "Gimbal mode" no se confirma | Con el software del payload v307.54 o posterior el modo va en cada orden de movimiento: QGroundControl, el autopiloto como gimbal manager u otra app pueden cambiarlo. Deje un solo equipo mandando órdenes al gimbal y elija el modo de nuevo |
 | "Zoom moved without this app" / "Others' commands" sube | Otro equipo (autopiloto, estación de tierra) está comandando el payload |
 | El seguimiento no obedece | Cambiar la vista y volver a intentar; si sigue, **Settings → Camera → Restart camera service…** |
 | Imagen térmica con manchas o bandas | La cámara se recalibra sola (FFC); revisar en su página web que "FFC Mode" esté en automático |

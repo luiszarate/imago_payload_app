@@ -72,6 +72,16 @@ class OrusSimulator {
         // ~0.6 s late and keeps going ~0.7 s after the stop (ground test 2026-10-28): what
         // made the first head tracking loop run past its target.
         int gimbalRateDelayMs = 0;
+        // Software before v307.54: the gimbal's mode is GB_MODE (PARAM_EXT_SET) and the flags of
+        // GIMBAL_DEVICE_SET_ATTITUDE do not change it. From v307.54 it is the other way round:
+        // every setpoint's flags set the mode (YAW_LOCK lock, RETRACT off, 0x4000 mapping,
+        // NEUTRAL a reset) and GB_MODE is gone from the camera definition (Gremsy's command
+        // list v2.1.0 and example gimbal_set_mode.cpp, read 2026-12-21).
+        bool gimbalModeByParam = false;
+        // A mode asked by flags shows in the gimbal's status this late. The Orus L reported
+        // NEUTRAL about 0.3 s after a reset (ground tests 2026-10-27); the same is assumed for
+        // the other modes (unverified).
+        int gimbalModeDelayMs = 300;
     };
 
     struct Received {
@@ -80,6 +90,7 @@ class OrusSimulator {
         std::vector<std::pair<int64_t, mavlink_gimbal_device_set_attitude_t>> gimbal;
         int heartbeats = 0;
         int managerSetpoints = 0; // GIMBAL_MANAGER_SET_ATTITUDE the manager acted on
+        std::vector<uint32_t> managerFlags; // and their flags, in order
         int namedValues = 0;      // NAMED_VALUE_FLOAT: the app records these, never sends them
     };
 
@@ -114,16 +125,18 @@ class OrusSimulator {
   private:
     void run();
     // The autopilot's part (Options::autopilot): true if the message was for it.
-    bool handleAutopilotMessage(const mavlink_message_t& msg);
+    bool handleAutopilotMessage(const mavlink_message_t& msg, int64_t nowNs);
     void sendManagerStatus();
     void handle(const mavlink_message_t& msg, const net::Endpoint& from, int64_t nowNs);
     void handleCommand(const mavlink_command_long_t& cmd, int64_t nowNs);
     void handleCustom(const mavlink_command_long_t& cmd);
+    // The mode part of a setpoint's flags (software v307.54 and later).
+    void takeModeFlags(uint16_t flags, int64_t nowNs);
     void tick(int64_t nowNs);
 
     void sendHeartbeats();
     void sendAck(uint16_t command, uint8_t result);
-    void sendGimbalStatus();
+    void sendGimbalStatus(int64_t nowNs);
     void sendDebug(uint8_t index, float value);
     void sendDetections();
     void sendCaptureStatus();
@@ -163,6 +176,11 @@ class OrusSimulator {
     float actingPitchRate_ = 0, actingYawRate_ = 0;
     int64_t lastRateNs_ = 0;
     uint16_t gimbalFlags_ = GIMBAL_DEVICE_FLAGS_YAW_LOCK;
+    // A mode asked by a setpoint's flags (software v307.54): the latest one, applied when due.
+    uint16_t pendingModeFlags_ = 0;
+    int64_t pendingModeNs_ = -1; // -1: none
+    int64_t neutralFromNs_ = 0;  // the status shows NEUTRAL from..until (a reset)
+    int64_t neutralUntilNs_ = 0;
     std::atomic<int> ffcMode_{1}; // 0 manual, 1 auto
     std::atomic<int> ffcCount_{0};
     // Stream encoder settings by imago_stream_camera (index 0 is no camera).

@@ -157,7 +157,7 @@ void OrusSimulator::handle(const mavlink_message_t& msg, const net::Endpoint& fr
             std::lock_guard lock(mutex_);
             received_.commands.push_back(cmd);
         }
-        if (handleAutopilotMessage(msg)) {
+        if (handleAutopilotMessage(msg, nowNs)) {
             break;
         }
         handleCommand(cmd, nowNs);
@@ -170,8 +170,9 @@ void OrusSimulator::handle(const mavlink_message_t& msg, const net::Endpoint& fr
         std::memcpy(&value, set.param_value, sizeof(value));
         const std::string id = paramId(set.param_id);
         // Without the F1 core's settings the camera rejects them, as an unknown setting.
-        const bool known = options_.isotherm ||
-                           (id.rfind("C_T_ISO", 0) != 0 && id.rfind("C_T_RG", 0) != 0 && id != "C_T_G");
+        const bool known = (options_.isotherm ||
+                            (id.rfind("C_T_ISO", 0) != 0 && id.rfind("C_T_RG", 0) != 0 && id != "C_T_G")) &&
+                           (options_.gimbalModeByParam || id != "GB_MODE");
         {
             std::lock_guard lock(mutex_);
             received_.params.push_back(set);
@@ -188,7 +189,7 @@ void OrusSimulator::handle(const mavlink_message_t& msg, const net::Endpoint& fr
                 zoomDirection_ = 0;
             }
         }
-        if (id == "GB_MODE") {
+        if (id == "GB_MODE" && known) {
             static constexpr uint16_t kFlags[] = {GIMBAL_DEVICE_FLAGS_RETRACT,
                                                   GIMBAL_DEVICE_FLAGS_YAW_LOCK, 0, 0x4000,
                                                   GIMBAL_DEVICE_FLAGS_NEUTRAL};
@@ -238,7 +239,7 @@ void OrusSimulator::handle(const mavlink_message_t& msg, const net::Endpoint& fr
         break;
     }
     case MAVLINK_MSG_ID_GIMBAL_MANAGER_SET_ATTITUDE:
-        handleAutopilotMessage(msg);
+        handleAutopilotMessage(msg, nowNs);
         break;
     case MAVLINK_MSG_ID_GIMBAL_DEVICE_SET_ATTITUDE: {
         mavlink_gimbal_device_set_attitude_t att;
@@ -246,6 +247,10 @@ void OrusSimulator::handle(const mavlink_message_t& msg, const net::Endpoint& fr
         {
             std::lock_guard lock(mutex_);
             received_.gimbal.emplace_back(nowNs, att);
+        }
+        takeModeFlags(att.flags, nowNs);
+        if ((att.flags & GIMBAL_DEVICE_FLAGS_NEUTRAL) != 0 && !options_.gimbalModeByParam) {
+            break; // centring: the reset moves it
         }
         if (std::isnan(att.q[0])) {
             pitchRate_ = std::isfinite(att.angular_velocity_y) ? att.angular_velocity_y * kRadToDeg : 0;
@@ -266,7 +271,33 @@ void OrusSimulator::handle(const mavlink_message_t& msg, const net::Endpoint& fr
     }
 }
 
-bool OrusSimulator::handleAutopilotMessage(const mavlink_message_t& msg) {
+void OrusSimulator::takeModeFlags(uint16_t flags, int64_t nowNs) {
+    if (options_.gimbalModeByParam) {
+        return;
+    }
+    // Every setpoint carries the mode: the latest one wins, and shows when it is due.
+    constexpr uint16_t kModeBits = GIMBAL_DEVICE_FLAGS_RETRACT | GIMBAL_DEVICE_FLAGS_YAW_LOCK |
+                                   orus::kGimbalFlagMapping;
+    const int64_t delayNs = static_cast<int64_t>(options_.gimbalModeDelayMs) * kNsPerMs;
+    const auto bits = static_cast<uint16_t>(flags & kModeBits);
+    const bool pending = pendingModeNs_ >= 0;
+    if (pending ? bits != pendingModeFlags_ : bits != (gimbalFlags_ & kModeBits)) {
+        pendingModeFlags_ = bits;
+        pendingModeNs_ = nowNs + delayNs;
+    }
+    if ((flags & GIMBAL_DEVICE_FLAGS_NEUTRAL) != 0) {
+        // A reset centres the gimbal and returns to the mode it was in.
+        pitchDeg_ = 0;
+        yawDeg_ = 0;
+        pitchRate_ = yawRate_ = 0;
+        actingPitchRate_ = actingYawRate_ = 0;
+        delayedRates_.clear();
+        neutralFromNs_ = nowNs + delayNs;
+        neutralUntilNs_ = nowNs + delayNs + delayNs;
+    }
+}
+
+bool OrusSimulator::handleAutopilotMessage(const mavlink_message_t& msg, int64_t nowNs) {
     if (!options_.autopilot) {
         return false;
     }
@@ -280,6 +311,12 @@ bool OrusSimulator::handleAutopilotMessage(const mavlink_message_t& msg) {
         {
             std::lock_guard lock(mutex_);
             ++received_.managerSetpoints;
+            received_.managerFlags.push_back(att.flags);
+        }
+        // PX4 hands the flags on to the gimbal (unverified for the mode bits on an Orus L).
+        takeModeFlags(static_cast<uint16_t>(att.flags), nowNs);
+        if ((att.flags & GIMBAL_MANAGER_FLAGS_NEUTRAL) != 0 && !options_.gimbalModeByParam) {
+            return true;
         }
         if (std::isnan(att.q[0])) {
             pitchRate_ = std::isfinite(att.angular_velocity_y) ? att.angular_velocity_y * kRadToDeg : 0;
@@ -564,14 +601,15 @@ void OrusSimulator::sendHeartbeats() {
     }
 }
 
-void OrusSimulator::sendGimbalStatus() {
+void OrusSimulator::sendGimbalStatus(int64_t nowNs) {
     send(kGimbal, [&](mavlink_message_t& m, uint8_t c) {
         mavlink_gimbal_device_attitude_status_t s{};
         mavlink_euler_to_quaternion(0, pitchDeg_ / kRadToDeg, yawDeg_ / kRadToDeg, s.q);
         s.angular_velocity_y = pitchRate_ / kRadToDeg;
         s.angular_velocity_z = yawRate_ / kRadToDeg;
         // Yaw is simulated relative to the vehicle; say so explicitly, as current MAVLink does.
-        s.flags = static_cast<uint16_t>(gimbalFlags_ | GIMBAL_DEVICE_FLAGS_YAW_IN_VEHICLE_FRAME);
+        const uint16_t neutral = nowNs >= neutralFromNs_ && nowNs < neutralUntilNs_ ? GIMBAL_DEVICE_FLAGS_NEUTRAL : 0;
+        s.flags = static_cast<uint16_t>(gimbalFlags_ | neutral | GIMBAL_DEVICE_FLAGS_YAW_IN_VEHICLE_FRAME);
         s.delta_yaw = std::remainder(options_.headingDeg + turnedDeg_, 360.0f) / kRadToDeg;
         s.delta_yaw_velocity = 0;
         s.target_system = clientSystem_;
@@ -616,7 +654,7 @@ float OrusSimulator::dataValue(uint8_t index) const {
     case DataIndex::ViewMode:
         return static_cast<float>(param("C_SOURCE"));
     case DataIndex::GimbalMode:
-        return static_cast<float>(param("GB_MODE"));
+        return static_cast<float>(orus::gimbalModeFromFlags(gimbalFlags_));
     case DataIndex::IrTempMax:
         return 48.2f;
     case DataIndex::IrTempMin:
@@ -754,6 +792,10 @@ void OrusSimulator::tick(int64_t nowNs) {
             mavlink_msg_command_ack_encode_status(kSystem, c, &txStatus_, &m, &ack);
         });
     }
+    if (pendingModeNs_ >= 0 && nowNs >= pendingModeNs_) {
+        gimbalFlags_ = pendingModeFlags_;
+        pendingModeNs_ = -1;
+    }
     if (nowNs >= nextHeartbeatNs_) {
         sendHeartbeats();
         nextHeartbeatNs_ = nowNs + kNsPerSec;
@@ -786,7 +828,7 @@ void OrusSimulator::tick(int64_t nowNs) {
     }
     lastRateNs_ = nowNs;
     if (nowNs >= nextGimbalNs_) {
-        sendGimbalStatus();
+        sendGimbalStatus(nowNs);
         nextGimbalNs_ = nowNs + kGimbalPeriodNs;
     }
     if (options_.autopilot && nowNs >= nextManagerStatusNs_) {

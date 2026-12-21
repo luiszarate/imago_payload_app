@@ -42,6 +42,10 @@ class PayloadModel {
     // camera component (42/100) has a camera's ID but is not the Orus L.
     bool isPayloadSender(const mavlink_message_t& msg) const;
     bool linkUp() const;
+    // The link is gone for a cause the heartbeats have not shown yet (the socket failed): the
+    // same as a timeout, without the notice. The next heartbeat raises LinkUp again. True if
+    // the link was up.
+    bool dropLink();
     bool hasGimbalStatus() const;
     uint16_t gimbalFlags() const;
     bool hasStreamUri() const;
@@ -62,6 +66,7 @@ class PayloadModel {
     bool trackingBoxCentre(int64_t nowNs, float& x, float& y) const;
 
   private:
+    void forgetLink(); // under mutex_
     void handleDebugValue(uint32_t index, float value, int64_t nowNs);
     void handleCameraParam(const std::string& id, uint32_t value);
     float zoomMaxLocked() const;

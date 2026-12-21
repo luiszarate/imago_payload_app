@@ -415,18 +415,39 @@ mavlink_command_long_t requestGimbalManagerStatus(const Targets& t, uint32_t int
                         static_cast<float>(intervalMs) * 1000.0f, 0, 0, 0, 0, 0});
 }
 
-imago_gimbal_mode gimbalModeFromFlags(uint16_t flags) {
-    if ((flags & GIMBAL_DEVICE_FLAGS_YAW_LOCK) != 0) {
-        return IMAGO_GIMBAL_MODE_LOCK;
+uint16_t gimbalModeFlags(uint16_t current, imago_gimbal_mode mode) {
+    const auto base = static_cast<uint16_t>(current & ~kGimbalModeFlags);
+    const auto lock = static_cast<uint16_t>(current & GIMBAL_DEVICE_FLAGS_YAW_LOCK);
+    switch (mode) {
+    case IMAGO_GIMBAL_MODE_OFF:
+        return static_cast<uint16_t>(base | lock | GIMBAL_DEVICE_FLAGS_RETRACT);
+    case IMAGO_GIMBAL_MODE_LOCK:
+        return static_cast<uint16_t>(base | GIMBAL_DEVICE_FLAGS_YAW_LOCK);
+    case IMAGO_GIMBAL_MODE_MAPPING:
+        // Gremsy's gamepad example enters mapping from lock without clearing YAW_LOCK.
+        return static_cast<uint16_t>(base | lock | kGimbalFlagMapping);
+    case IMAGO_GIMBAL_MODE_RESET:
+        // Home leaves mapping and powers on (same example): back to lock or follow.
+        return static_cast<uint16_t>(base | lock | GIMBAL_DEVICE_FLAGS_NEUTRAL);
+    default:
+        return base; // follow
     }
+}
+
+imago_gimbal_mode gimbalModeFromFlags(uint16_t flags) {
+    // Off and mapping before lock: Gremsy's examples keep the lock bit in both
+    // (gimbal_set_mode.cpp and the gamepad example, v307.54).
     if ((flags & GIMBAL_DEVICE_FLAGS_RETRACT) != 0) {
         return IMAGO_GIMBAL_MODE_OFF;
     }
+    if ((flags & kGimbalFlagMapping) != 0) {
+        return IMAGO_GIMBAL_MODE_MAPPING;
+    }
+    if ((flags & GIMBAL_DEVICE_FLAGS_YAW_LOCK) != 0) {
+        return IMAGO_GIMBAL_MODE_LOCK;
+    }
     if ((flags & GIMBAL_DEVICE_FLAGS_NEUTRAL) != 0) {
         return IMAGO_GIMBAL_MODE_RESET;
-    }
-    if ((flags & 0x4000) != 0) {
-        return IMAGO_GIMBAL_MODE_MAPPING;
     }
     return IMAGO_GIMBAL_MODE_FOLLOW;
 }

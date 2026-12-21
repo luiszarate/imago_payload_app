@@ -50,7 +50,7 @@ struct Command {
 constexpr Command kCommands[] = {
     {"rate", "rate <pitch> <yaw>   gimbal rate in deg/s (rate 0 0 stops)"},
     {"angle", "angle <pitch> <yaw>  gimbal angle in degrees"},
-    {"mode", "mode <0-4>           gimbal mode: off, lock, follow, mapping, reset"},
+    {"mode", "mode <0-4>           gimbal mode: off, lock, follow, mapping, reset (setpoint flags; GB_MODE once if the gimbal has not shown it after 2 s)"},
     {"proto", "proto <1|2|3>        gimbal command method: 2 = GIMBAL_DEVICE_SET_ATTITUDE,\n"
               "                     1 = DO_MOUNT_CONTROL, 3 = through the autopilot's gimbal\n"
               "                     manager (needs \"take\")"},

@@ -8,7 +8,7 @@ Full version: `docs/manual-programador.md` §2-§7. ADRs: `docs/adr/0001-shared-
 | Module | Responsibility |
 | --- | --- |
 | `platform/` | Sockets, threads, clock. The only place for OS code inside the core |
-| `mavlink/mavlink_link` | UDP socket, direct/listen mode, peer learning, counters, keep-awake |
+| `mavlink/mavlink_link` | UDP socket, direct/listen mode, peer learning, counters, keep-awake, `reopen()` after a socket error (`Session::recoverLink`: `LINK_DOWN` with `IMAGO_ERR_SOCKET`, then retries 250 ms to 2 s) |
 | `mavlink/tlog_writer`, `tlog_filter` | `.tlog` recording on its own thread (full or compact) |
 | `payload/orus_protocol` | **Pure** builders/decoders: params, data indexes, detections, zoom and palette tables, `isF1()` |
 | `payload/payload_model` | Payload state from received messages, expiry, `isPayloadSender`, `angleYawOffset` |
@@ -17,7 +17,7 @@ Full version: `docs/manual-programador.md` §2-§7. ADRs: `docs/adr/0001-shared-
 | `video/` | `video_receiver` (delivery, stall/restart, fallback), `lag_tracker`, smoothing |
 | `web/` | Own HTTP/1.1 client (`Range`, `HEAD`, chunked), `orus_web` (settings forms), `orus_media` (list, names, dates, Exif thumbnail, flights) — pure parsers |
 | `session/session` | Orchestrates everything; network thread services (heartbeat, intervals, param reads, retries, gimbal rate repeat, fine aim, head tracking, recentre check) |
-| `session/fine_aim`, `aim_frame.h`, `head_tracking` | Pure controllers driven by `Session` |
+| `session/fine_aim`, `aim_frame.h`, `head_tracking`, `gimbal_mode` | Pure controllers driven by `Session` (`gimbal_mode`: the v307.54 mode change by setpoint flags) |
 | `session/media_manager` | Payload files: list/thumbnails/deletes on one thread, downloads on another |
 | `session/capi.cpp` | The C boundary; never lets an exception escape |
 
@@ -100,6 +100,6 @@ full screen (value 3).
 
 `core/tests/` doctest: `test_orus.cpp` (protocol, model), `test_command_manager.cpp`,
 `test_session.cpp` (integration `Fixture` against `orus-sim`), `test_video.cpp`,
-`test_fine_aim.cpp`, `test_head_tracking.cpp` (own ctest entry, long), `test_rtp/rtsp/util`.
+`test_fine_aim.cpp`, `test_gimbal_mode.cpp`, `test_head_tracking.cpp` (own ctest entry, long), `test_rtp/rtsp/util`.
 Android JVM tests (`PayloadSnapshotTest` with the state fixture), desktop `tests/test_logic.cpp`
 + screenshot smoke test, Quest `HudPainterTest` (Robolectric PNGs). CI by area.

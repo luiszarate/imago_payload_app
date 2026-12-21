@@ -100,13 +100,16 @@ typedef struct imago_config {
        is at least video_max_lag_ms late, the RTSP session is restarted to drop that queue. */
     bool video_resync_on_lag;
     uint32_t video_max_lag_ms;   /* 0 = 500. */
-    /* Send a 1-byte datagram ~30 times a second to the MAVLink peer's discard port (with
-       Herelink forwarding, the ground unit on the Wi-Fi hop), whether or not video runs. A
-       phone or tablet's Wi-Fi radio dozes while the app sends nothing and then gets video and
-       telemetry in bursts (an iPad: ~410 ms holds about twice a second, field test
-       2026-10-14); steady outgoing traffic keeps it awake. Default false. Never sent to the
-       RTSP server: a first version sent RTCP to the stream's port and the Herelink's server
-       stalled the video. */
+    /* Send a 1-byte datagram ~30 times a second to a discard port on the nearest hop,
+       whether or not video runs. A phone or tablet's Wi-Fi radio dozes while the app sends
+       nothing and then gets video and telemetry in bursts (an iPad: ~410 ms holds about twice
+       a second, field test 2026-10-14); steady outgoing traffic keeps it awake. Default false.
+       Where it goes: the MAVLink peer when the session listens for a ground unit's forwarding
+       (that ground unit); otherwise the host the video comes from when rtsp_url, or the URL
+       the camera announced, names a private IPv4 address (the travel router, the ground unit),
+       so nothing crosses the radio link; otherwise the MAVLink peer. Never the stream's RTP or
+       RTCP port: a first version sent RTCP there and the Herelink's server stalled the
+       video. */
     bool wifi_keep_awake;
     uint16_t wifi_keep_awake_port; /* 0 = 9 (discard) */
     /* With payload_ip set, also listen on this UDP port for the aircraft's MAVLink as a ground
@@ -124,6 +127,15 @@ typedef struct imago_config {
        the link delivers them in bursts (see imago_video_frame.display_delay_ns). 0 = none,
        every frame at once (lowest latency). */
     uint32_t video_smoothing_ms;
+    /* View buffer, for a screen that only watches: frames wait in the core and reach the
+       platform at the stream's own pace, behind live by a delay that follows the link (the
+       longest recent hold plus a margin, from 150 ms up to this many ms). Holds shorter than
+       the delay do not show at all. While it is on, video_smoothing_ms is not used, the lag
+       guard restarts the session only beyond this delay plus 500 ms, and after lost packets
+       no picture is delivered until the next keyframe (a still picture instead of a damaged
+       one). 0 = automatic: 1000 in a view_only session, none otherwise, so a session that
+       steers the gimbal keeps showing every frame at once. At most 2000. */
+    uint32_t video_buffer_ms;
     /* The payload's web settings server (imago_web_*): host, NULL or "" = payload_ip, and port,
        0 = 8000. */
     const char* web_host;
@@ -172,7 +184,9 @@ typedef struct imago_video_frame {
     int64_t receive_time_ns;     /* Monotonic time when the frame's last packet arrived. */
     /* Show the picture this long after receive_time_ns (0 = at once). Non-zero only with
        video_smoothing_ms: frames that arrived together in a burst are spread back to the
-       stream's own pace, within that delay; a frame later than it is shown at once. */
+       stream's own pace, within that delay; a frame later than it is shown at once. With the
+       view buffer (video_buffer_ms) the frame is handed over shortly before its turn, and
+       this is the whole time it spent waiting plus what is left of it. */
     int64_t display_delay_ns;
 } imago_video_frame;
 
@@ -192,6 +206,9 @@ int64_t imago_now_ns(void);
 
 typedef enum imago_event_type {
     IMAGO_EVENT_LINK_UP = 1,
+    /* result = 0: the payload's heartbeats stopped. result = IMAGO_ERR_SOCKET: the MAVLink
+       socket failed (text says so); the session opens it again on its own and LINK_UP follows
+       when the payload answers. */
     IMAGO_EVENT_LINK_DOWN = 2,
     IMAGO_EVENT_VIDEO_STARTED = 3,    /* text = URL, code = transport (imago_rtsp_transport) */
     IMAGO_EVENT_VIDEO_STOPPED = 4,
@@ -494,6 +511,12 @@ typedef struct imago_state {
        second, so short bursts do not count). Grows when a queue builds up anywhere upstream. */
     float video_lag_ms;
     uint32_t video_resyncs;    /* Sessions restarted by the lag guard. */
+    /* View buffer (imago_config.video_buffer_ms): how far behind live pictures are shown now.
+       0 = no buffer. */
+    float video_buffer_delay_ms;
+    /* Time between the last two keyframes, by the sender's clock (0 = fewer than two so far).
+       How long a picture stays damaged, or still with the view buffer, after lost packets. */
+    float video_keyframe_interval_ms;
 
     /* Head tracking (imago_head_track_*) */
     int32_t head_track_mode;         /* imago_head_track_mode */

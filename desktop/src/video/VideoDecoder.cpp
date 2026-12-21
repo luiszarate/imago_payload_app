@@ -203,6 +203,7 @@ void VideoDecoder::reset() {
             sink_->setVideoFrame(QVideoFrame());
         }
         handedSinceSwap_ = 0;
+        shownSequence_ = 0;
     }
     decodeFailures_ = 0;
     skipped_ = 0;
@@ -385,6 +386,7 @@ void VideoDecoder::picture(AVFrame* decoded) {
 
     Picture p;
     p.generation = currentGeneration_;
+    p.sequence = ++decodedSequence_;
     p.decodedNs = imago_now_ns();
     const Timing& timing = timings_[static_cast<uint64_t>(decoded->pts) % timings_.size()];
     if (timing.pts == decoded->pts) {
@@ -480,8 +482,11 @@ void VideoDecoder::failed() {
 void VideoDecoder::deliver(Picture picture) {
     {
         std::lock_guard lock(presentMu_);
-        // Held back for smoothing, or behind pictures that are: in order, on the presenter.
-        if (!scheduled_.empty() || picture.displayAtNs > imago_now_ns() + 1'000'000) {
+        // Held back for smoothing or the view buffer, or behind pictures that are: in order,
+        // on the presenter. Also while the presenter is still handing one over: it has left
+        // the queue but not reached the sink, and a picture shown from here would get in front
+        // of it (one frame back and forth on screen).
+        if (!scheduled_.empty() || presenting_ || picture.displayAtNs > imago_now_ns() + 1'000'000) {
             if (picture.displayAtNs == 0) {
                 picture.displayAtNs = imago_now_ns();
             }
@@ -508,9 +513,11 @@ void VideoDecoder::presentLoop() {
         }
         Picture next = std::move(scheduled_.front());
         scheduled_.pop_front();
+        presenting_ = true;
         lock.unlock();
         show(next);
         lock.lock();
+        presenting_ = false;
     }
 }
 
@@ -519,6 +526,12 @@ void VideoDecoder::show(const Picture& picture) {
     if (sink_ == nullptr || picture.generation != generation_.load()) {
         return;
     }
+    // Never an older picture over a newer one, whichever thread got here first.
+    if (picture.sequence < shownSequence_) {
+        skipped_.fetch_add(1);
+        return;
+    }
+    shownSequence_ = picture.sequence;
     sink_->setVideoFrame(picture.frame);
     ++handedSinceSwap_;
     pendingReceiveNs_ = picture.receiveNs;
