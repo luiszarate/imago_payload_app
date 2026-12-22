@@ -559,11 +559,10 @@ descargan para abrirlos en un programa de análisis térmico.
 Botón **Settings** (engrane). Los ajustes de la cámara se leen del payload al abrir cada
 página; un guion "—" indica que aún no responde.
 
-En iPad, iPhone y Mac la app pregunta tres veces (unos 5 segundos). Si la cámara contesta otros
+La app pregunta tres veces (unos 5 segundos). Si la cámara contesta otros
 ajustes pero uno no, ese ajuste se oculta: su software no lo tiene. Si no contesta ninguno, cada uno
 dice "No answer" y arriba aparece un aviso con **Read again**; los cambios pueden aplicarse aun así.
-Los ajustes marcados con (v307.54) necesitan ese software del payload o uno posterior, y por ahora
-solo están en iPad, iPhone y Mac. Algunos solo aparecen cuando sirven: por ejemplo, **Shutter** solo
+Los ajustes marcados con (v307.54) necesitan ese software del payload o uno posterior. Algunos solo aparecen cuando sirven: por ejemplo, **Shutter** solo
 con **Exposure mode** en Shutter priority o Manual. Un deslizador se envía al soltarlo.
 
 | Página / sección | Ajustes |
@@ -576,7 +575,7 @@ con **Exposure mode** en Shutter priority o Manual. Un deslizador se envía al s
 | **Focus** | Focus mode (Auto, Manual, One-push), Focus speed, **Autofocus sensitivity** (v307.54) |
 | **Exposure** (v307.54) | **Exposure mode** (Auto, Shutter priority, Iris priority, Manual) y, según el modo, **Shutter**, **Aperture**, **Gain**, **Exposure compensation** y **Gain limit**. **High sensitivity** para poca luz |
 | **Image** | Defog y nivel, Stabilization (EIS) y nivel, Noise reduction, Flicker reduction, Flip image |
-| **Day / night** | IR-cut filter (Auto/Manual) y su posición manual, **IR-cut threshold** (v307.54). En Android y escritorio, también Lens heater |
+| **Day / night** | IR-cut filter (Auto/Manual) y su posición manual, **IR-cut threshold** (v307.54). |
 | **Overlay** | Payload OSD in the video (texto que la cámara dibuja en el video y en sus grabaciones) |
 | **Thermal** | Palette (por nombre) y Digital zoom; los mismos que la barra térmica |
 | **Isotherm (payload web settings)** | Isotherm, Threshold, Measurement range y **Save to payload** (sección 8) |
@@ -590,7 +589,7 @@ con **Exposure mode** en Shutter priority o Manual. Un deslizador se envía al s
 | **Spot meter** (v307.54) | Medidor de temperatura en un punto: encendido, **Units** y **Size** |
 | **Gimbal** | RC input (Gremsy / Standard). Con software anterior a v307.54, Mode; con el nuevo el modo se cambia en el panel del gimbal y aquí aparecen **Mode commands from** (Autopilot, Onboard computer, SBUS: de quién acepta los modos la cámara. Con **Payload IP** y sin el gimbal manager del autopiloto, Lock y Follow necesitan **Onboard computer**; por el autopiloto funcionan con cualquiera de los dos) y **Reduce yaw drift** |
 | **Gimbal speed limits** (v307.54) | **Pan limit** y **Tilt limit**, de 1 a 180 °/s: el gimbal nunca gira más rápido, pida lo que pida el joystick (medido en giro el 2026-12-22). Si la cámara se siente lenta aunque **Pan speed** sea alta, revise este límite |
-| **Auto Speed (payload web settings)** | Enciende o apaga el **Auto Speed** de la cámara: baja la velocidad del gimbal conforme aumenta el zoom, para cualquier app o control. Con él encendido, la **Zoom compensation** de la app se bloquea para que no se sumen. Se guarda en la página web de la cámara, así que el perfil necesita la IP del payload. Interruptor solo en iPad, iPhone y Mac; Android y escritorio solo lo leen |
+| **Auto Speed (payload web settings)** | Enciende o apaga el **Auto Speed** de la cámara: baja la velocidad del gimbal conforme aumenta el zoom, para cualquier app o control. Con él encendido, la **Zoom compensation** de la app se bloquea para que no se sumen. Se guarda en la página web de la cámara, así que el perfil necesita la IP del payload. |
 | **Sticks and on-screen joystick** | Velocidad máxima, **Fine aim** (activo por defecto: el gimbal ignora velocidades menores de 2 °/s, así que los movimientos lentos del joystick lo apuntan por ángulo y el primer tramo de la palanca ya mueve la cámara aun con zoom; al soltar se queda donde apuntaba. Al pasar de un movimiento rápido a uno lento, la cámara se detiene un momento antes de seguir despacio), **Zoom compensation**, curva (lineal a fina) y zona muerta. Zoom compensation dice cuánto baja la velocidad al hacer zoom: *None* gira igual de rápido (°/s) con cualquier zoom; *Full* mantiene la imagen moviéndose al mismo paso en pantalla; el valor indica además la velocidad de pan a fondo con zoom 10×. Por defecto 50 %. Si el **Auto Speed** de la página web del payload (GIMBAL) está encendido, la compensación se apaga sola, porque el gimbal ajusta su propia velocidad; el ajuste lo indica. Si con el zoom al máximo cuesta seguir un blanco, bájala poco a poco hacia *None*; para movimientos finos con poco zoom, sube la curva hacia *Fine* |
 | **D-pad and buttons** | Velocidad fija para crucetas y botones |
 | **Controller** | Asignación de botones y ejes (sección 11) |

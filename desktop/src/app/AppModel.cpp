@@ -135,6 +135,8 @@ AppModel::AppModel(QObject* parent)
 
     pollTimer_.setInterval(kPollIntervalMs);
     connect(&pollTimer_, &QTimer::timeout, this, &AppModel::poll);
+    settingReadsTimer_.setSingleShot(true);
+    connect(&settingReadsTimer_, &QTimer::timeout, this, &AppModel::continueSettingsRead);
     toastTimer_.setSingleShot(true);
     connect(&toastTimer_, &QTimer::timeout, this, [this] {
         toast_.clear();
@@ -303,6 +305,8 @@ void AppModel::resetPayloadState() {
     detectionFrame_ = 0;
     streamAsked_.clear();
     cameraValues_.clear();
+    autoSpeedAsked_ = -1;
+    resetSettingReads();
     gimbalControlSettled_ = false;
     gimbalControlReleased_ = false;
     sinceGimbalTake_.invalidate();
@@ -486,7 +490,9 @@ void AppModel::handle(const PayloadEvent& event) {
         break;
     case IMAGO_EVENT_CAMERA_PARAM:
         cameraValues_.insert(event.text, static_cast<int>(event.code));
+        settingReads_.arrived(event.text);
         emit cameraValuesChanged();
+        refreshHiddenSettings();
         refreshThermal(false);
         break;
     case IMAGO_EVENT_FOREIGN_COMMAND:
@@ -527,7 +533,8 @@ void AppModel::registerRequest(uint32_t requestId, const QString& label) {
 
 void AppModel::finish(uint32_t requestId, int32_t result, const QString& fallback) {
     const QString label = pendingLabels_.take(requestId);
-    if (result == IMAGO_RESULT_ACCEPTED) {
+    // Cancelled: a stop still unanswered when a new target replaced it.
+    if (result == IMAGO_RESULT_ACCEPTED || result == IMAGO_RESULT_CANCELLED) {
         return;
     }
     const QString name = label.isEmpty() ? fallback : label;
@@ -1041,19 +1048,6 @@ void AppModel::setNoticesDiagnostics(bool on) {
     emit uiChanged();
 }
 
-void AppModel::readSettings(int page, bool onlyMissing) {
-    if (!session_) {
-        return;
-    }
-    for (const CameraSettingSection& section : CameraSettingsCatalog::sections(page)) {
-        for (const CameraSetting& setting : section.settings) {
-            if (!onlyMissing || !cameraValues_.contains(setting.id)) {
-                session_->readCameraParam(setting.id);
-            }
-        }
-    }
-}
-
 void AppModel::readCameraSettings(const QStringList& ids, bool onlyMissing) {
     if (!session_) {
         return;
@@ -1068,6 +1062,7 @@ void AppModel::readCameraSettings(const QStringList& ids, bool onlyMissing) {
 QVariantList AppModel::settingsSections(int page) const { return CameraSettingsCatalog::sectionsVariant(page); }
 
 void AppModel::setCameraSetting(const QString& id, const QString& title, int value) {
+    settingReads_.wrote(id);
     if (id == CameraSettingsCatalog::kRangeFinderMode) {
         setRangeFinderMode(value);
         return;

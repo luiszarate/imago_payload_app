@@ -7,7 +7,7 @@
 
 /// A request to the payload's web settings page (imago_web_*). AutoRead: the thermal bar's own
 /// read of the isotherm, quiet but for one notice per connection.
-enum class WebRequest { Read, AutoRead, Save, RestartService };
+enum class WebRequest { Read, AutoRead, Save, RestartService, AutoSpeed };
 
 /// Toast texts about what the payload did, as in the iOS app.
 namespace PayloadMessages {

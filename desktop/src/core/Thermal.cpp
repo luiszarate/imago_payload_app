@@ -71,7 +71,9 @@ Thermal::Settings Thermal::settings(const QVariantMap& cameraValues, int streamP
     const int zoom = value(cameraValues, "C_T_ZOOM");
     s.zoom = zoom >= 0 ? zoom + 1 : (streamZoom >= kMinZoom ? streamZoom : 0);
     const int isotherm = value(cameraValues, "C_T_ISO_M");
-    s.isothermSupported = isotherm >= 0;
+    // Not from the switch alone: software v307.54 has C_T_ISO_M with one threshold and no band
+    // (2026-12-22), which is what the web page's controls already show.
+    s.isothermSupported = cameraValues.contains(QStringLiteral("C_T_RG0_TMP"));
     s.isothermOn = isotherm == 1;
     const Band onCamera{value(cameraValues, "C_T_RG0_TMP"), value(cameraValues, "C_T_RG1_TMP")};
     s.band = s.isothermOn && onCamera.low >= 0 && onCamera.high >= 0 && isValid(onCamera) ? onCamera : remembered;
@@ -124,10 +126,10 @@ QList<Thermal::WebPreset> Thermal::webPresets() {
 int Thermal::clampWebThreshold(int value) { return std::clamp(value, kWebThresholdMinC, kWebThresholdMaxC); }
 
 std::optional<Thermal::Band> Thermal::scaleBand(const Settings& ir, std::optional<int> webThreshold) {
-    if (ir.isothermOn) {
-        return ir.band;
+    if (ir.isothermSupported) {
+        return ir.isothermOn ? std::optional(ir.band) : std::nullopt;
     }
-    if (ir.isothermSupported || !webThreshold) {
+    if (!webThreshold) {
         return std::nullopt;
     }
     return Band{*webThreshold, std::max(*webThreshold + 1, kWebThresholdMaxC)};

@@ -333,6 +333,10 @@ JNI(jint, webSetIsotherm)(JNIEnv*, jclass, jlong h, jboolean enabled, jint thres
     return static_cast<jint>(imago_web_set_isotherm(core(h), enabled, thresholdC, measurementRange));
 }
 
+JNI(jint, webSetAutoSpeed)(JNIEnv*, jclass, jlong h, jboolean on) {
+    return static_cast<jint>(imago_web_set_auto_speed(core(h), on));
+}
+
 JNI(jint, webRestart)(JNIEnv*, jclass, jlong h, jboolean fullReboot) {
     return static_cast<jint>(imago_web_restart(core(h), fullReboot));
 }

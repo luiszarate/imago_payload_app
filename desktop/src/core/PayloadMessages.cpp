@@ -26,7 +26,8 @@ QString PayloadMessages::trackingIgnored(const QString& command, int trackingSta
 }
 
 QString PayloadMessages::webFailed(WebRequest request, uint32_t status, const QString& error) {
-    const QString what = request == WebRequest::Save             ? QStringLiteral("Saving")
+    const QString what = request == WebRequest::Save || request == WebRequest::AutoSpeed
+                                                                 ? QStringLiteral("Saving")
                          : request == WebRequest::RestartService ? QStringLiteral("Restarting")
                                                                  : QStringLiteral("Reading");
     return QStringLiteral("%1 the payload's web settings failed: %2")

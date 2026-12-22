@@ -187,6 +187,9 @@ class PayloadSession private constructor(
     fun setWebIsotherm(enabled: Boolean, thresholdC: Int, measurementRange: Int) =
         cmd { NativeCore.webSetIsotherm(it, enabled, thresholdC, measurementRange) }
 
+    /** The gimbal's Auto Speed on the web page; the result arrives with WebResult. */
+    fun setAutoSpeed(on: Boolean) = cmd { NativeCore.webSetAutoSpeed(it, on) }
+
     /**
      * Restarts the payload's camera software (its VIO service) through the web page: video,
      * tracking and control drop for a while and come back by themselves.

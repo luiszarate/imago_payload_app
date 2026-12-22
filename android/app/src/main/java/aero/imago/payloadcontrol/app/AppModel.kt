@@ -23,6 +23,7 @@ import aero.imago.payloadcontrol.core.PayloadInfo
 import aero.imago.payloadcontrol.core.PayloadSession
 import aero.imago.payloadcontrol.core.ProfileStore
 import aero.imago.payloadcontrol.core.RadioStatus
+import aero.imago.payloadcontrol.core.SettingReads
 import aero.imago.payloadcontrol.core.StreamCamera
 import aero.imago.payloadcontrol.core.TargetPosition
 import aero.imago.payloadcontrol.core.ThermalStatus
@@ -172,6 +173,13 @@ class AppModel(application: Application) : AndroidViewModel(application) {
 
     /** Camera and gimbal settings as the payload last reported them (param_id -> value). */
     val cameraValues = mutableStateMapOf<String, Int>()
+    /** Settings asked for three times without an answer (loadSettings). */
+    var unansweredSettings by mutableStateOf(emptySet<String>()); private set
+    /** The settings page's last read brought no answer at all. */
+    var settingsSilent by mutableStateOf(false); private set
+    private val settingReads = SettingReads()
+    /** Auto Speed as just asked of the payload's web page, until it answers. */
+    var autoSpeedAsked by mutableStateOf<Boolean?>(null); private set
     /** How sticks, the on-screen joystick, D-pads and buttons turn into gimbal rates. */
     var gimbalTuning by mutableStateOf(GimbalInputShaper.load(prefs)); private set
     /** Which controller inputs drive what. */
@@ -394,6 +402,9 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         streamBitrateAsked = emptyMap()
         streamLevelAsked = emptyMap()
         cameraValues.clear()
+        unansweredSettings = emptySet()
+        settingsSilent = false
+        autoSpeedAsked = null
         gimbalControlSettled = false
         gimbalControlReleased = false
         lastGimbalTakeMs = 0
@@ -572,7 +583,10 @@ class AppModel(application: Application) : AndroidViewModel(application) {
             is PayloadEvent.CommandResult -> finish(event.requestId, event.result, commandName(event.command))
             is PayloadEvent.ParamResult -> finish(event.requestId, event.result, paramName(event.paramId))
             is PayloadEvent.StreamUri -> Unit
-            is PayloadEvent.CameraParam -> cameraValues[event.id] = event.value
+            is PayloadEvent.CameraParam -> {
+                cameraValues[event.id] = event.value
+                settingReads.arrived(event.id)
+            }
             is PayloadEvent.ForeignCommand -> foreignCommandSeen(event.command, event.from)
             is PayloadEvent.ZoomChangedExternally ->
                 show("Zoom moved without this app: ${event.change.replace("x", "×")}", Toast.Style.ERROR,
@@ -603,7 +617,8 @@ class AppModel(application: Application) : AndroidViewModel(application) {
 
     private fun finish(requestId: Int, result: Int, fallback: String) {
         val label = pendingLabels.remove(requestId) ?: fallback
-        if (result == 0) return
+        // Cancelled: a stop still unanswered when a new target replaced it.
+        if (result == 0 || result == Imago.RESULT_CANCELLED) return
         haptics(Haptic.ERROR)
         if (result == -1) {
             show("$label: no response from the payload", Toast.Style.ERROR)
@@ -744,8 +759,12 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     /** IR digital zoom, 1..8×. */
     val irZoom: Int? get() = cameraValues["C_T_ZOOM"]?.let { it + 1 } ?: thermal.zoom
 
-    /** The camera answered a read of its isotherm switch (Gremsy's F1 thermal core has it). */
-    val isothermSupported: Boolean get() = "C_T_ISO_M" in cameraValues
+    /**
+     * The camera answered a read of its isotherm band (Gremsy's F1 thermal core has it). Not of
+     * the switch alone: software v307.54 has C_T_ISO_M with one threshold and no band
+     * (2026-12-22), which is what the web page's controls already show.
+     */
+    val isothermSupported: Boolean get() = "C_T_RG0_TMP" in cameraValues
     val isothermOn: Boolean get() = cameraValues["C_T_ISO_M"] == 1
 
     /** The band on the camera when it is on and known, else the last one applied here. */
@@ -767,8 +786,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
      */
     val scaleIsothermBand: IntRange?
         get() = when {
-            isothermOn -> isothermBand
-            isothermSupported -> null
+            isothermSupported -> if (isothermOn) isothermBand else null
             else -> webIsotherm?.scaleBand
         }
 
@@ -854,7 +872,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     // MARK: Web settings (the isotherm on the payload's web page, restarting its camera service)
 
     /** AUTO_READ: the thermal bar's own read, quiet but for one notice per connection. */
-    private enum class WebRequest { READ, AUTO_READ, SAVE, RESTART_SERVICE }
+    private enum class WebRequest { READ, AUTO_READ, SAVE, RESTART_SERVICE, AUTO_SPEED }
 
     fun readWebIsotherm(automatic: Boolean = false) {
         val current = session ?: return
@@ -892,7 +910,15 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         startWebRequest(current.restartPayloadService(), WebRequest.RESTART_SERVICE)
     }
 
-    private fun startWebRequest(id: Int, kind: WebRequest) {
+    /** The gimbal's Auto Speed, on the payload's web page. */
+    fun setAutoSpeed(on: Boolean) {
+        val current = session ?: return
+        if (autoSpeedAsked != null) return
+        haptics(Haptic.TAP)
+        if (startWebRequest(current.setAutoSpeed(on), WebRequest.AUTO_SPEED)) autoSpeedAsked = on
+    }
+
+    private fun startWebRequest(id: Int, kind: WebRequest): Boolean {
         if (id == 0) {
             if (kind == WebRequest.AUTO_READ) {
                 webIsothermFailed = true
@@ -900,16 +926,19 @@ class AppModel(application: Application) : AndroidViewModel(application) {
             } else {
                 show("The payload's web page needs the payload IP in the connection profile", Toast.Style.ERROR)
             }
-            return
+            return false
         }
         webRequests[id] = kind
         webBusy = true
+        return true
     }
 
     private fun webRequestEnded(id: Int, status: Int, result: Int, error: String) {
         val kind = webRequests.remove(id) ?: return
         webBusy = webRequests.isNotEmpty()
-        if (result == Imago.RESULT_ACCEPTED && kind != WebRequest.RESTART_SERVICE) {
+        val asked = autoSpeedAsked
+        if (kind == WebRequest.AUTO_SPEED) autoSpeedAsked = null
+        if (result == Imago.RESULT_ACCEPTED && kind != WebRequest.RESTART_SERVICE && kind != WebRequest.AUTO_SPEED) {
             session?.webIsotherm()?.let { webIsotherm = it }
         }
         if (kind == WebRequest.AUTO_READ) {
@@ -921,6 +950,8 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         }
         when {
             kind == WebRequest.SAVE && result == Imago.RESULT_ACCEPTED -> show("Isotherm saved", Toast.Style.INFO)
+            kind == WebRequest.AUTO_SPEED && result == Imago.RESULT_ACCEPTED ->
+                show(if (asked == true) "Auto Speed on" else "Auto Speed off", Toast.Style.INFO)
             // The service may go down before the page answers.
             kind == WebRequest.RESTART_SERVICE && (result == Imago.RESULT_ACCEPTED || result == Imago.RESULT_TIMEOUT) ->
                 show("Camera service restarting. Video and control come back by themselves.", Toast.Style.INFO)
@@ -929,7 +960,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                 haptics(Haptic.ERROR)
                 val what = when (kind) {
                     WebRequest.READ, WebRequest.AUTO_READ -> "Reading"
-                    WebRequest.SAVE -> "Saving"
+                    WebRequest.SAVE, WebRequest.AUTO_SPEED -> "Saving"
                     WebRequest.RESTART_SERVICE -> "Restarting"
                 }
                 show("$what the payload's web settings failed: ${error.ifEmpty { "code $status" }}", Toast.Style.ERROR)
@@ -1093,10 +1124,38 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /**
+     * Reads a page's settings, asking again for what stays silent. If others were answered, the
+     * silent ones are settings this payload's software lacks; if none was, reads do not get
+     * through (Herelink's forwarding, iPad test 2026-12-21).
+     */
+    suspend fun loadSettings(sections: List<CameraSettingSection>) {
+        val ids = sections.flatMap { it.settings }.map { it.id }
+        if (ids.isEmpty()) return
+        unansweredSettings = unansweredSettings - ids.toSet()
+        settingsSilent = false
+        settingReads.start()
+        repeat(SETTING_READ_ATTEMPTS) {
+            val missing = settingReads.missing(ids)
+            if (missing.isEmpty()) return@repeat
+            missing.forEach { session?.readCameraParam(it) }
+            delay(SETTING_READ_WAIT_MS)
+        }
+        if (!isConnected) return
+        unansweredSettings = unansweredSettings + ids.filter { it !in cameraValues }
+        settingsSilent = settingReads.silent(ids)
+    }
+
+    /** Not one the payload lacks, nor one that does nothing with the values it holds. */
+    fun shows(setting: CameraSetting): Boolean =
+        setting.applies(cameraValues) &&
+            (settingsSilent || setting.id !in unansweredSettings || setting.id in cameraValues)
+
     /** The payload confirms the new value, which then shows up in cameraValues. */
     fun set(setting: CameraSetting, value: Int) {
         val current = session ?: return
         haptics(Haptic.TAP)
+        settingReads.wrote(setting.id)
         if (setting.id == CameraSettingsCatalog.LRF_MODE) {
             setRangeFinderMode(current, value)
             return
@@ -1247,6 +1306,8 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         /** Minimum time between automatic takes of the gimbal manager. */
         private const val GIMBAL_RETAKE_INTERVAL_MS = 5000L
         private const val RANGE_FINDER_READ_BACK_MS = 1500L
+        private const val SETTING_READ_ATTEMPTS = 3
+        private const val SETTING_READ_WAIT_MS = 1500L
         /** How often the thermal bar tries the payload's web page until it answers. */
         private const val WEB_ISOTHERM_RETRY_MS = 10_000L
 

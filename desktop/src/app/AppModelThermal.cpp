@@ -174,7 +174,7 @@ void AppModel::restartPayloadService() {
     if (session_ && !webBusy()) startWebRequest(session_->restartPayloadService(), WebRequest::RestartService);
 }
 
-void AppModel::startWebRequest(uint32_t requestId, WebRequest kind) {
+bool AppModel::startWebRequest(uint32_t requestId, WebRequest kind) {
     if (requestId == 0) {
         if (kind == WebRequest::AutoRead) {
             setWebIsothermFailed(true);
@@ -182,10 +182,11 @@ void AppModel::startWebRequest(uint32_t requestId, WebRequest kind) {
         } else {
             show(QStringLiteral("The payload's web page needs the payload IP in the connection profile"), true);
         }
-        return;
+        return false;
     }
     webRequests_.insert(requestId, kind);
     emit webChanged();
+    return true;
 }
 
 void AppModel::webRequestEnded(uint32_t requestId, uint32_t status, int32_t result, const QString& error) {
@@ -195,7 +196,12 @@ void AppModel::webRequestEnded(uint32_t requestId, uint32_t status, int32_t resu
     }
     const WebRequest kind = *it;
     webRequests_.erase(it);
-    if (result == IMAGO_RESULT_ACCEPTED && kind != WebRequest::RestartService && session_) {
+    const int asked = autoSpeedAsked_;
+    if (kind == WebRequest::AutoSpeed) {
+        autoSpeedAsked_ = -1;
+    }
+    if (result == IMAGO_RESULT_ACCEPTED && kind != WebRequest::RestartService && kind != WebRequest::AutoSpeed &&
+        session_) {
         if (const imago_web_ir_settings settings = session_->webIRSettings(); settings.valid) {
             webIsotherm_ = settings;
             emit thermalChanged(); // the scale outlines the page's isotherm
@@ -209,6 +215,8 @@ void AppModel::webRequestEnded(uint32_t requestId, uint32_t status, int32_t resu
         }
     } else if (kind == WebRequest::Save && result == IMAGO_RESULT_ACCEPTED) {
         show(QStringLiteral("Isotherm saved"), false);
+    } else if (kind == WebRequest::AutoSpeed && result == IMAGO_RESULT_ACCEPTED) {
+        show(asked == 1 ? QStringLiteral("Auto Speed on") : QStringLiteral("Auto Speed off"), false);
     } else if (kind == WebRequest::RestartService &&
                (result == IMAGO_RESULT_ACCEPTED || result == IMAGO_RESULT_TIMEOUT)) {
         // The service may go down before the page answers.

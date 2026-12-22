@@ -69,6 +69,8 @@ add_library(imago_desktop_logic STATIC
     src/core/AiDetection.h
     src/core/Aircraft.cpp
     src/core/Aircraft.h
+    src/core/CameraSettings.cpp
+    src/core/CameraSettings.h
     src/core/ConnectionProfile.cpp
     src/core/ConnectionProfile.h
     src/core/MapTiles.cpp
@@ -98,8 +100,6 @@ qt_add_executable(imago_payload_control WIN32
     src/app/SystemIntegration.h
     src/control/GamepadController.cpp
     src/control/GamepadController.h
-    src/core/CameraSettings.cpp
-    src/core/CameraSettings.h
     src/core/PayloadSession.cpp
     src/core/PayloadSession.h
     src/video/VideoDecoder.cpp
@@ -116,6 +116,7 @@ qt_add_qml_module(imago_payload_control
         src/app/AppModel.cpp
         src/app/AppModel.h
         src/app/AppModelAircraft.cpp
+        src/app/AppModelSettings.cpp
         src/app/AppModelThermal.cpp
         src/app/MapModel.cpp
         src/app/MapModel.h
@@ -165,6 +166,9 @@ qt_add_qml_module(imago_payload_control
         qml/Forms/SwitchRow.qml
         qml/Forms/ChoiceRow.qml
         qml/Forms/SliderRow.qml
+        qml/Forms/PayloadSettingRow.qml
+        qml/Forms/PayloadSettingsNotice.qml
+        qml/Forms/AutoSpeedSection.qml
         qml/Forms/BarButton.qml
         qml/Forms/BusyIndicatorSmall.qml
         qml/Forms/TextFieldRow.qml

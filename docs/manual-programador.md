@@ -785,17 +785,22 @@ espacio de referencia tanto del panel como del yaw de la cabeza.
   (`state_writer.cpp`, tras `gimbal_pan_near_limit`; `PayloadSnapshotTest` lo comprueba) y desktop
   de `GimbalStatus.autoSpeed`. Prueba: "the gimbal's Auto Speed
   from the payload's web page" (`orus-sim`: `WebServer::setAutoSpeed`).
-  iOS además lo cambia (`imago_web_set_auto_speed`): `AutoSpeedSection` en
-  `UI/PayloadSettingRows.swift` y `AppModel.setAutoSpeed`; el interruptor muestra lo pedido
+  Las tres apps también lo cambian (`imago_web_set_auto_speed`): `AppModel.setAutoSpeed` y
+  `AutoSpeedSection` (iOS `UI/PayloadSettingRows.swift`, desktop `qml/Forms/AutoSpeedSection.qml`)
+  o `autoSpeedSection` (Android `ui/PayloadSettingRows.kt`); el interruptor muestra lo pedido
   (`autoSpeedAsked`) y se bloquea hasta que la página contesta. Prueba: "Auto Speed is saved on the
   web page without touching its neighbours".
-- *Ajustes del payload en iOS* (`Core/CameraSettings.swift`, filas en `UI/PayloadSettingRows.swift`):
+- *Ajustes del payload*: catálogo y filas en iOS `Core/CameraSettings.swift` y
+  `UI/PayloadSettingRows.swift`; Android `core/CameraSettings.kt`, `core/SettingReads.kt` y
+  `ui/PayloadSettingRows.kt`; desktop `src/core/CameraSettings.cpp`, `src/app/AppModelSettings.cpp`
+  y `qml/Forms/PayloadSettingRow.qml`. Los nombres que siguen son los de iOS:
   un ajuste es interruptor, menú o deslizador (`.range`, se escribe al soltar). `only(when:_:)` lo
   muestra solo con ciertos valores de otro ajuste, según las exclusiones de la definición de la
   cámara; `replaced(by:)` lo oculta si contesta el que lo sustituye (`GB_MODE` por `GB_FW_FLAG`).
   `AppModel.loadSettings` lee tres veces: lo que falta se oculta si otros contestaron, o queda en
   "No answer" con un aviso si no contestó ninguno (`settingsSilent`). Quedan fuera a propósito
-  `GB_BAUD` (puede cortar el autopiloto) y `C_V_FREEZE`. Pruebas: `CameraSettingsTests`.
+  `GB_BAUD` (puede cortar el autopiloto) y `C_V_FREEZE`. Pruebas: `CameraSettingsTests` (iOS),
+  `CameraSettingsTest` (Android) y `desktop/tests/test_logic.cpp`.
 
 ### 8.2b Head tracking (el gimbal sigue la cabeza)
 

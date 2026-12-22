@@ -70,6 +70,7 @@ internal object NativeCore {
     // Web settings
     @JvmStatic external fun webReadIRSettings(handle: Long): Int
     @JvmStatic external fun webSetIsotherm(handle: Long, enabled: Boolean, thresholdC: Int, measurementRange: Int): Int
+    @JvmStatic external fun webSetAutoSpeed(handle: Long, on: Boolean): Int
     @JvmStatic external fun webRestart(handle: Long, fullReboot: Boolean): Int
     /** valid, isotherm enabled, threshold °C, measurement range */
     @JvmStatic external fun webIRSettings(handle: Long, out: IntArray)
@@ -143,4 +144,5 @@ internal object Imago {
 
     const val RESULT_ACCEPTED = 0
     const val RESULT_TIMEOUT = -1
+    const val RESULT_CANCELLED = 6
 }

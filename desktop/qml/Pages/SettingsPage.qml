@@ -20,27 +20,18 @@ FormPage {
     title: "Settings"
     trailing: [BarButton { text: "Done"; bold: true; onClicked: root.done() }]
 
-    // Asked again when the link comes (back) up; then once more for what stayed silent.
+    // Asked again when the link comes (back) up.
+    readonly property bool linkUp: App.link.up
     function read() {
-        if (!App.link.up || !payloadPage || App.viewOnly) return
-        App.readSettings(page, false)
-        reread.restart()
+        if (linkUp && payloadPage && !App.viewOnly) App.loadSettings(page)
     }
+    onLinkUpChanged: read()
     onPageChanged: {
         App.learnGamepadInput("")
         read()
     }
     Component.onCompleted: read()
     Component.onDestruction: App.learnGamepadInput("")
-    Connections {
-        target: App
-        function onLinkChanged() { if (App.link.up) root.read() }
-    }
-    Timer {
-        id: reread
-        interval: 2000
-        onTriggered: App.readSettings(root.page, true)
-    }
 
     header: [
         // Segmented control for the pages.
@@ -246,6 +237,11 @@ FormPage {
         }
     }
 
+    PayloadSettingsNotice {
+        visible: root.payloadPage && root.setsPayload && App.settingsSilent
+        onReadAgain: root.read()
+    }
+
     // Payload settings. Until the payload answers, a setting shows a spinner.
     Repeater {
         model: root.payloadPage && root.setsPayload ? App.settingsSections(root.page) : []
@@ -254,33 +250,17 @@ FormPage {
             required property var modelData
             header: modelData.title
             footer: modelData.footer
+            // Hidden: those this payload lacks and those that do nothing now.
+            // By ID: a setting read twice from the model is two objects.
+            readonly property var shown: modelData.settings.map(s => s.id).filter(id => App.hiddenSettings.indexOf(id) < 0)
+            visible: shown.length > 0
             Repeater {
                 model: section.modelData.settings
-                Column {
-                    id: settingRow
+                PayloadSettingRow {
                     required property var modelData
-                    required property int index
-                    readonly property var value: App.cameraValues[modelData.id]
-                    width: parent.width
-                    RowDivider { visible: settingRow.index > 0 }
-                    SwitchRow {
-                        visible: settingRow.modelData.toggle
-                        title: settingRow.modelData.title
-                        note: settingRow.modelData.note
-                        busy: settingRow.value === undefined
-                        checked: settingRow.value === settingRow.modelData.on
-                        onToggled: on => App.setCameraSetting(settingRow.modelData.id, settingRow.modelData.title,
-                                                              on ? settingRow.modelData.on : settingRow.modelData.off)
-                    }
-                    ChoiceRow {
-                        visible: !settingRow.modelData.toggle
-                        title: settingRow.modelData.title
-                        note: settingRow.modelData.note
-                        busy: settingRow.value === undefined
-                        options: settingRow.modelData.options.map(o => ({ value: o.value, title: o.label }))
-                        current: settingRow.value
-                        onChosen: value => App.setCameraSetting(settingRow.modelData.id, settingRow.modelData.title, value)
-                    }
+                    setting: modelData
+                    visible: section.shown.indexOf(modelData.id) >= 0
+                    divided: section.shown.indexOf(modelData.id) > 0
                 }
             }
         }
@@ -409,6 +389,8 @@ FormPage {
             onChosen: value => App.setStreamResolution(stream.camera, value)
         }
     }
+
+    AutoSpeedSection { visible: root.page === 2 && root.setsPayload }
 
     // Gimbal page: how the joystick and controllers drive the gimbal.
     FormSection {

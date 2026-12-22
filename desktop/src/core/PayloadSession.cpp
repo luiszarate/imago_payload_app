@@ -178,6 +178,8 @@ uint32_t PayloadSession::setWebIsotherm(bool enabled, int thresholdC, int measur
     return imago_web_set_isotherm(session_, enabled, thresholdC, measurementRange);
 }
 
+uint32_t PayloadSession::setAutoSpeed(bool on) { return imago_web_set_auto_speed(session_, on); }
+
 uint32_t PayloadSession::restartPayloadService() { return imago_web_restart(session_, false); }
 
 imago_web_ir_settings PayloadSession::webIRSettings() const {

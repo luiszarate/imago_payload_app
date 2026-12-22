@@ -7,6 +7,7 @@
 #include "app/MediaModel.h"
 #include "core/AiDetection.h"
 #include "core/Aircraft.h"
+#include "core/CameraSettings.h"
 #include "core/ConnectionProfile.h"
 #include "core/PayloadSession.h"
 #include "core/PayloadMessages.h"
@@ -158,6 +159,15 @@ class AppModel : public QObject {
 
     // Settings
     /// Camera and gimbal settings as the payload last reported them (param_id -> value).
+    /// Settings not to show: those this payload lacks, and those that do nothing with the values
+    /// it holds.
+    Q_PROPERTY(QStringList hiddenSettings READ hiddenSettings NOTIFY settingReadsChanged)
+    /// Asked for three times without an answer.
+    Q_PROPERTY(QStringList unansweredSettings READ unansweredSettings NOTIFY settingReadsChanged)
+    /// The settings page's last read brought no answer at all.
+    Q_PROPERTY(bool settingsSilent READ settingsSilent NOTIFY settingReadsChanged)
+    /// Auto Speed as just asked of the payload's web page: 0 or 1, -1 when nothing is under way.
+    Q_PROPERTY(int autoSpeedAsked READ autoSpeedAsked NOTIFY webChanged)
     Q_PROPERTY(QVariantMap cameraValues READ cameraValues NOTIFY cameraValuesChanged)
     Q_PROPERTY(QVariantMap gimbalTuning READ gimbalTuning NOTIFY gimbalTuningChanged)
     /// [{key, title, label, bound, inverted}] per axis function and per button action.
@@ -295,13 +305,18 @@ class AppModel : public QObject {
 
     // Settings
     Q_INVOKABLE void toggleAttitude();
-    /// Asks the payload for each setting of a settings page; values arrive in cameraValues.
-    Q_INVOKABLE void readSettings(int page, bool onlyMissing);
-    /// The same for a few settings by param id (the Payload panel's).
+    /// Reads the settings of a page, asking again for what stays silent; values arrive in
+    /// cameraValues. If others were answered, the silent ones are settings this payload's
+    /// software lacks; if none was, reads do not get through (Herelink's forwarding, iPad test
+    /// 2026-12-21).
+    Q_INVOKABLE void loadSettings(int page);
+    /// Asks once for a few settings by param id (the Payload panel's).
     Q_INVOKABLE void readCameraSettings(const QStringList& ids, bool onlyMissing);
     Q_INVOKABLE QVariantList settingsSections(int page) const;
     /// The payload confirms the new value, which then shows up in cameraValues.
     Q_INVOKABLE void setCameraSetting(const QString& id, const QString& title, int value);
+    /// The gimbal's Auto Speed, on the payload's web page.
+    Q_INVOKABLE void setAutoSpeed(bool on);
     /// The encoder of the Orus L's own stream, per camera (1 EO, 2 IR). Lower bitrates survive a
     /// weak link with fewer lost packets (frozen picture).
     Q_INVOKABLE void setStreamBitrate(int camera, int bitsPerSecond);
@@ -394,6 +409,10 @@ class AppModel : public QObject {
     bool usesGimbalManager() const;
     bool viewOnly() const { return session_ && session_->profile().viewOnly; }
     QVariantMap cameraValues() const { return cameraValues_; }
+    QStringList hiddenSettings() const { return hiddenSettings_; }
+    QStringList unansweredSettings() const { return unansweredSettings_; }
+    bool settingsSilent() const { return settingsSilent_; }
+    int autoSpeedAsked() const { return autoSpeedAsked_; }
     QVariantMap gimbalTuning() const { return gimbalTuning_.toVariant(); }
     QVariantList gamepadAxes() const;
     QVariantList gamepadButtons() const;
@@ -445,6 +464,7 @@ class AppModel : public QObject {
     void toastChanged();
     void zoomDirectionChanged();
     void cameraValuesChanged();
+    void settingReadsChanged();
     void gimbalTuningChanged();
     void gamepadMappingChanged();
     void logChanged();
@@ -467,7 +487,11 @@ class AppModel : public QObject {
     void updateThermal(const ThermalStatus& status);
     void refreshThermal(bool statusChanged);
     void registerRequest(uint32_t requestId, const QString& label);
-    void startWebRequest(uint32_t requestId, WebRequest kind);
+    bool startWebRequest(uint32_t requestId, WebRequest kind);
+    /// Asks for what the page's read still misses, or settles it after the last try.
+    void continueSettingsRead();
+    void resetSettingReads();
+    void refreshHiddenSettings();
     void webRequestEnded(uint32_t requestId, uint32_t status, int32_t result, const QString& error);
     void setWebIsothermFailed(bool failed);
     void warnWebIsothermOnce(const QString& text);
@@ -564,6 +588,13 @@ class AppModel : public QObject {
     int zoomDirection_ = 0;
 
     QVariantMap cameraValues_;
+    SettingReads settingReads_;
+    QTimer settingReadsTimer_;
+    int settingReadsLeft_ = 0;
+    QStringList hiddenSettings_;
+    QStringList unansweredSettings_;
+    bool settingsSilent_ = false;
+    int autoSpeedAsked_ = -1;
     GimbalInputShaper gimbalTuning_;
     GamepadMapping gamepadMapping_;
     std::optional<GamepadLearnTarget> gamepadLearning_;

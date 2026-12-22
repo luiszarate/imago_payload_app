@@ -6,6 +6,7 @@
 #include "core/ConnectionProfile.h"
 #include "core/MarkedPoints.h"
 #include "core/MediaLibrary.h"
+#include "core/CameraSettings.h"
 #include "core/PayloadMessages.h"
 #include "core/Thermal.h"
 
@@ -310,6 +311,9 @@ TEST_CASE("thermal: settings from the camera values, else the data stream") {
     // Off: the band applied here, not the camera's.
     CHECK(s.band == remembered);
 
+    // Software v307.54 has the switch and no band.
+    CHECK_FALSE(Thermal::settings({{QStringLiteral("C_T_ISO_M"), 1}}, 3, 2, remembered).isothermSupported);
+
     values.insert(QStringLiteral("C_T_ISO_M"), 1);
     s = Thermal::settings(values, 3, 2, remembered);
     CHECK(s.isothermOn);
@@ -367,6 +371,10 @@ TEST_CASE("thermal: the web page's isotherm on the bar") {
     CHECK_FALSE(Thermal::scaleBand(ir, std::nullopt).has_value());
     CHECK(Thermal::scaleBand(ir, 35) == Thermal::Band{35, 550});
     CHECK(Thermal::scaleBand(ir, 550) == Thermal::Band{550, 551});
+    // Software v307.54: the switch without a band is the page's own isotherm.
+    ir.isothermOn = true;
+    CHECK(Thermal::scaleBand(ir, 100) == Thermal::Band{100, 550});
+    ir.isothermOn = false;
     ir.isothermSupported = true;
     CHECK_FALSE(Thermal::scaleBand(ir, 35).has_value());
     ir.isothermOn = true;
@@ -426,11 +434,97 @@ TEST_CASE("messages: radio link critical or lost, once per episode") {
     CHECK(warning.update(IMAGO_RADIO_LOST, false, 0, 0).has_value());
 }
 
+namespace {
+
+CameraSetting payloadSetting(const char* id) {
+    for (const int page : {0, 1, 2}) {
+        for (const CameraSettingSection& section : CameraSettingsCatalog::sections(page)) {
+            for (const CameraSetting& setting : section.settings) {
+                if (setting.id == QLatin1String(id)) return setting;
+            }
+        }
+    }
+    FAIL("no such setting: " << id);
+    return {};
+}
+
+} // namespace
+
+TEST_CASE("payload settings: exposure shows only what the mode uses") {
+    const QStringList all{QStringLiteral("C_V_SP"), QStringLiteral("C_V_IrP"), QStringLiteral("C_V_GAIN"),
+                          QStringLiteral("C_V_EXCOMP"), QStringLiteral("C_V_GAINLIMIT")};
+    const auto shown = [&all](int mode) {
+        QStringList ids;
+        for (const QString& id : all) {
+            if (payloadSetting(qPrintable(id)).applies({{QStringLiteral("C_V_AE"), mode}})) ids.append(id);
+        }
+        return ids.join(QLatin1Char(' '));
+    };
+    CHECK(shown(0) == QStringLiteral("C_V_EXCOMP C_V_GAINLIMIT"));
+    CHECK(shown(10) == QStringLiteral("C_V_SP C_V_EXCOMP C_V_GAINLIMIT"));
+    CHECK(shown(11) == QStringLiteral("C_V_IrP C_V_EXCOMP C_V_GAINLIMIT"));
+    CHECK(shown(3) == QStringLiteral("C_V_SP C_V_IrP C_V_GAIN"));
+}
+
+TEST_CASE("payload settings: the gimbal mode gives way to the control flags") {
+    CHECK(payloadSetting("GB_MODE").applies({{QStringLiteral("GB_MODE"), 1}}));
+    CHECK_FALSE(payloadSetting("GB_MODE").applies({{CameraSettingsCatalog::kControlFlags, 0}}));
+}
+
+TEST_CASE("payload settings: names match the camera's definition") {
+    // Values read from the camera's own definition on 2026-12-22.
+    CHECK(payloadSetting("C_V_SP").label(11) == QStringLiteral("1/250"));
+    CHECK(payloadSetting("C_V_SP").label(21) == QStringLiteral("1/10000"));
+    CHECK(payloadSetting("C_V_IrP").label(16) == QStringLiteral("F1.6"));
+    CHECK(payloadSetting("C_V_IrP").label(5) == QStringLiteral("F14"));
+    CHECK(payloadSetting("C_V_GAIN").label(13) == QStringLiteral("42.9 dB"));
+    CHECK(payloadSetting("C_V_GAINLIMIT").label(15) == QStringLiteral("50.0 / 70 dB"));
+    CHECK(payloadSetting("C_V_EXCOMP").label(8) == QStringLiteral("0 dB"));
+    CHECK(payloadSetting("C_V_EXCOMP").label(15) == QStringLiteral("+10.5 dB"));
+}
+
+TEST_CASE("payload settings: listed once, with distinct values, and shown until read") {
+    QSet<QString> seen;
+    for (const int page : {0, 1, 2}) {
+        for (const CameraSettingSection& section : CameraSettingsCatalog::sections(page)) {
+            for (const CameraSetting& setting : section.settings) {
+                CAPTURE(setting.id.toStdString());
+                CHECK_FALSE(seen.contains(setting.id));
+                seen.insert(setting.id);
+                CHECK(setting.applies({}));
+                QSet<int> values;
+                for (const CameraSetting::Option& option : setting.options) values.insert(option.value);
+                CHECK(values.size() == setting.options.size());
+                CHECK((setting.toggle || setting.isRange() || !setting.options.isEmpty()));
+            }
+        }
+    }
+}
+
+TEST_CASE("payload settings: reads ask again only for what stays silent") {
+    const QString a = QStringLiteral("A"), b = QStringLiteral("B"), c = QStringLiteral("C");
+    SettingReads reads;
+    reads.start({a, b, c});
+    CHECK(reads.silent());
+    // An acknowledgement is not an answer to a read.
+    reads.wrote(b);
+    reads.arrived(b);
+    CHECK(reads.silent());
+    CHECK(reads.missing() == QStringList{a, c});
+    reads.arrived(a);
+    CHECK_FALSE(reads.silent());
+    CHECK(reads.missing() == QStringList{c});
+    reads.start({a, b});
+    CHECK(reads.missing() == QStringList{a, b});
+}
+
 TEST_CASE("messages: web settings failures") {
     CHECK(PayloadMessages::webFailed(WebRequest::Save, 500, QString()) ==
           QStringLiteral("Saving the payload's web settings failed: code 500"));
     CHECK(PayloadMessages::webFailed(WebRequest::Read, 0, QStringLiteral("no answer")) ==
           QStringLiteral("Reading the payload's web settings failed: no answer"));
+    CHECK(PayloadMessages::webFailed(WebRequest::AutoSpeed, 0, QStringLiteral("no answer")) ==
+          QStringLiteral("Saving the payload's web settings failed: no answer"));
 }
 
 TEST_CASE("marked points: names, rounding and the files") {

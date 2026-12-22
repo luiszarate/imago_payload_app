@@ -194,11 +194,16 @@ fun SliderRow(
     maxLabel: String? = null,
     enabled: Boolean = true,
     note: String? = null,
+    titleExtra: (@Composable () -> Unit)? = null,
+    onChangeFinished: (() -> Unit)? = null,
     onChange: (Float) -> Unit,
 ) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(title, style = AppFont.body(15, 600), modifier = Modifier.weight(1f))
+            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                Text(title, style = AppFont.body(15, 600))
+                titleExtra?.invoke()
+            }
             Text(valueText, style = AppFont.figures(14, 600, Theme.textSecondary))
         }
         if (note != null) Text(note, style = AppFont.body(12, 500, Theme.textTertiary))
@@ -206,8 +211,10 @@ fun SliderRow(
             if (minLabel != null) Text(minLabel, style = AppFont.body(11, 500, Theme.textSecondary))
             val steps = ((range.endInclusive - range.start) / step).toInt() - 1
             Slider(
-                value = value, onValueChange = onChange, valueRange = range, steps = steps.coerceIn(0, 200),
-                enabled = enabled,
+                value = value, onValueChange = onChange, valueRange = range,
+                // Past 200 stops it slides freely: fewer stops than values would skip some.
+                steps = if (steps in 1..200) steps else 0,
+                enabled = enabled, onValueChangeFinished = onChangeFinished,
                 modifier = Modifier.weight(1f).padding(horizontal = 6.dp),
                 colors = SliderDefaults.colors(thumbColor = Theme.text, activeTrackColor = Theme.magenta,
                                                activeTickColor = Theme.magenta.copy(alpha = 0f),

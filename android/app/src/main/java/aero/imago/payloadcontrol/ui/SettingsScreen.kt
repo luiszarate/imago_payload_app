@@ -1,7 +1,6 @@
 package aero.imago.payloadcontrol.ui
 
 import aero.imago.payloadcontrol.control.GimbalInputShaper
-import aero.imago.payloadcontrol.core.CameraSetting
 import aero.imago.payloadcontrol.core.CameraSettingSection
 import aero.imago.payloadcontrol.core.CameraSettingsCatalog
 import aero.imago.payloadcontrol.core.StreamCamera
@@ -45,6 +44,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -53,7 +53,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.delay
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -75,12 +74,12 @@ fun SettingsScreen(onDone: () -> Unit) {
     var page by rememberSaveable { mutableStateOf(SettingsPage.CAMERA) }
     var showMarkedPoints by rememberSaveable { mutableStateOf(false) }
 
-    LaunchedEffect(page, model.link.up) {
-        // Again when the link comes (back) up; then once more for what stayed silent.
-        if (!model.link.up) return@LaunchedEffect
-        model.readSettings(page.sections)
-        delay(2000)
-        model.readSettings(page.sections, onlyMissing = true)
+    // Counts "Read again": a new round cancels the one under way.
+    var readRound by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(page, model.link.up, readRound) {
+        // Again when the link comes (back) up, or when asked.
+        if (model.link.up) model.loadSettings(page.sections)
     }
     LaunchedEffect(page) { model.learnGamepadInput(null) }
     DisposableEffect(Unit) { onDispose { model.learnGamepadInput(null) } }
@@ -116,7 +115,8 @@ fun SettingsScreen(onDone: () -> Unit) {
                         }
                     }
                 } else if (model.isConnected) {
-                    for (section in page.sections) payloadSection(section)
+                    payloadSettingsNotice(model) { readRound++ }
+                    for (section in page.sections) payloadSection(model, section)
                     if (page == SettingsPage.THERMAL) {
                         webIsothermSection()
                         streamSection()
@@ -129,7 +129,10 @@ fun SettingsScreen(onDone: () -> Unit) {
                         }
                     }
                 }
-                if (page == SettingsPage.GIMBAL) joystickSections()
+                if (page == SettingsPage.GIMBAL) {
+                    if (model.isConnected && !model.viewOnly) autoSpeedSection()
+                    joystickSections()
+                }
             }
         }
     }
@@ -153,38 +156,6 @@ private fun PageTabs(selected: SettingsPage, onSelect: (SettingsPage) -> Unit) {
                      textAlign = TextAlign.Center, maxLines = 1)
             }
         }
-    }
-}
-
-/** One group of payload settings. Until the payload answers, a setting shows a dash. */
-private fun LazyListScope.payloadSection(section: CameraSettingSection) {
-    formSection(section.id, section.title, section.footer) {
-        val model = LocalModel.current
-        section.settings.forEachIndexed { index, setting ->
-            if (index > 0) RowDivider()
-            PayloadSettingRow(setting, model.cameraValues[setting.id])
-        }
-    }
-}
-
-@Composable
-private fun PayloadSettingRow(setting: CameraSetting, value: Int?) {
-    val model = LocalModel.current
-    val reading: @Composable () -> Unit = {
-        if (value == null) {
-            CircularProgressIndicator(color = Theme.textSecondary, strokeWidth = 1.5.dp,
-                                      modifier = Modifier.padding(start = 8.dp).size(12.dp))
-        }
-    }
-    when (val kind = setting.kind) {
-        is CameraSetting.Kind.Toggle ->
-            SwitchRow(setting.title, value == kind.on, setting.note, titleExtra = reading) {
-                model.set(setting, if (it) kind.on else kind.off)
-            }
-        is CameraSetting.Kind.Choice ->
-            ChoiceRow(setting.title, value, kind.options.map { it.value to it.label }, setting.note, reading) {
-                model.set(setting, it)
-            }
     }
 }
 

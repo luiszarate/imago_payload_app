@@ -101,6 +101,8 @@ class PayloadSession {
     uint32_t readWebIRSettings();
     /// Saves the isotherm on the web page (it shows at once), then reads back.
     uint32_t setWebIsotherm(bool enabled, int thresholdC, int measurementRange);
+    /// The gimbal's Auto Speed on the web page.
+    uint32_t setAutoSpeed(bool on);
     /// Restarts the payload's camera software (its VIO service) through the web page: video,
     /// tracking and control drop for a while and come back by themselves.
     uint32_t restartPayloadService();
