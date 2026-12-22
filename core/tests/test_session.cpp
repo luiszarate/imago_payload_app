@@ -460,6 +460,39 @@ TEST_CASE("session: the gimbal's Auto Speed from the payload's web page") {
     CHECK(none.state().gimbal_auto_speed == -1);
 }
 
+TEST_CASE("session: Auto Speed is saved on the web page without touching its neighbours") {
+    // The page's Apply posts the whole "Gimbal Control" form, so the others go as read.
+    sim::WebServer web;
+    std::string error;
+    REQUIRE(web.start(0, &error));
+    web.setGimbalField("Motors_Power", "85");
+    web.setGimbalField("Angle_Ctrl_Mode", "1");
+    web.setGimbalField("Gimbal_Baudrate", "460800");
+    const uint16_t webPort = web.port();
+    Fixture f({}, [&](imago_config& cfg) { cfg.web_port = webPort; });
+    REQUIRE(waitFor([&] { return f.state().gimbal_auto_speed == 0; }, 3000));
+    for (const bool on : {true, false}) {
+        const uint32_t id = imago_web_set_auto_speed(f.session, on);
+        REQUIRE(id != 0);
+        int32_t saved = 99;
+        REQUIRE(f.waitResult(id, saved, 3000));
+        CHECK(saved == IMAGO_RESULT_ACCEPTED);
+        CHECK(f.state().gimbal_auto_speed == (on ? 1 : 0));
+        CHECK(web.gimbalField("Auto_Speed") == (on ? "1" : "0"));
+    }
+    CHECK(web.gimbalField("Motors_Power") == "85");
+    CHECK(web.gimbalField("Angle_Ctrl_Mode") == "1");
+    CHECK(web.gimbalField("Gimbal_Baudrate") == "460800");
+
+    // A page that does not keep the change is a failure, not a success.
+    web.setKeepsGimbalForm(false);
+    const uint32_t id = imago_web_set_auto_speed(f.session, true);
+    int32_t result = 0;
+    REQUIRE(f.waitResult(id, result, 3000));
+    CHECK(result == IMAGO_RESULT_FAILED);
+    CHECK(f.state().gimbal_auto_speed == 0);
+}
+
 TEST_CASE("session: the payload's media files through its web server") {
     sim::WebServer web;
     std::string error;
@@ -938,6 +971,31 @@ TEST_CASE("session: isotherm band as settings, low gain above 150 C") {
     CHECK(f.simulator.param("C_T_ISO_M") == 0);
 }
 
+TEST_CASE("session: the isotherm of software v307.54 is one threshold") {
+    sim::OrusSimulator::Options options;
+    options.isothermThreshold = true;
+    Fixture f(options);
+    REQUIRE(waitFor([&] { return f.events.has(IMAGO_EVENT_LINK_UP); }, 2000));
+    // The session asks for the threshold itself on link up.
+    REQUIRE(waitFor([&] { return cameraParam(f.events, "C_T_ISO_THR") == 30u; }, 2000));
+
+    int32_t result = 99;
+    uint32_t id = imago_ir_set_isotherm(f.session, true, 35.4f, 40.0f);
+    REQUIRE(f.waitResult(id, result));
+    CHECK(result == IMAGO_RESULT_ACCEPTED);
+    CHECK(f.simulator.param("C_T_ISO_M") == 1);
+    CHECK(f.simulator.param("C_T_ISO_THR") == 35);
+    CHECK(f.simulator.param("C_T_G") == 0);
+    for (const auto& p : f.simulator.received().params) {
+        CHECK(std::string(p.param_id, strnlen(p.param_id, 16)).rfind("C_T_RG", 0) != 0);
+    }
+
+    id = imago_ir_set_isotherm(f.session, true, 200, 400);
+    REQUIRE(f.waitResult(id, result));
+    CHECK(f.simulator.param("C_T_G") == 1);
+    CHECK(f.simulator.param("C_T_ISO_THR") == 200);
+}
+
 TEST_CASE("session: a camera without isotherm settings answers no read and rejects them") {
     sim::OrusSimulator::Options options;
     options.isotherm = false;
@@ -1033,6 +1091,23 @@ size_t countEvents(const EventLog& log, imago_event_type type) {
 }
 
 } // namespace
+
+TEST_CASE("session: the zoom level works in super resolution when the camera's settings go unread") {
+    // iPad test 2026-12-21: through Herelink + PX4 no setting read is answered, the camera was
+    // in super resolution and the slider's level went to the combined mode's setting: accepted,
+    // and the lens did not move.
+    sim::OrusSimulator::Options options;
+    options.answerReads = false;
+    Fixture f(options);
+    REQUIRE(waitFor([&] { return f.events.has(IMAGO_EVENT_LINK_UP); }, 2000));
+    f.simulator.setParam("C_V_ZM_MODE", 2);
+    imago_camera_zoom_target(f.session, 10.0f);
+    CHECK(waitFor([&] { return std::fabs(f.state().eo_zoom_level - 10.0f) < 0.05f; }, 4000));
+    // Once it stands there, CAMERA_SETTINGS tells the mode, and never reads as the level.
+    CHECK(waitFor([&] { return f.state().eo_zoom_mode == IMAGO_ZOOM_MODE_SUPER_RESOLUTION; }, 8000));
+    CHECK(f.state().eo_zoom_max == 25.0f);
+    CHECK(std::fabs(f.state().eo_zoom_level - 10.0f) < 0.05f);
+}
 
 TEST_CASE("session: zoom from another controller is reported") {
     Fixture f;
@@ -1399,6 +1474,156 @@ TEST_CASE("session: a point in the picture is sent once, even unanswered") {
     CHECK(points() == 2);
 }
 
+TEST_CASE("session: a new point keeps a live tracker, and revives one that let go") {
+    // Bench 2026-12-22: a mode sent to a tracker that follows a target makes it let go, and
+    // points then do nothing until a stop.
+    Fixture f;
+    REQUIRE(waitFor([&] { return f.events.has(IMAGO_EVENT_LINK_UP); }, 2000));
+    const auto tracked = [&] { return f.state().tracking_state == IMAGO_TRACKING_TRACKED; };
+    const auto modeCommands = [&] {
+        int n = 0;
+        for (const auto& c : f.simulator.received().commands) {
+            n += c.command == MAV_CMD_USER_4 && c.param1 == 4.0f && c.param2 == 0.0f && c.param3 == 0.0f;
+        }
+        return n;
+    };
+    imago_tracking_start_at(f.session, 0.5f, 0.5f, 0.1f, 0.1f);
+    REQUIRE(waitFor(tracked, 1000));
+
+    f.simulator.clearReceived();
+    imago_tracking_start_at(f.session, 0.2f, 0.3f, 0.1f, 0.1f);
+    CHECK(waitFor([&] { return f.state().tracking_box.x == doctest::Approx(0.15f); }, 1000));
+    CHECK(tracked());
+    CHECK(modeCommands() == 0);
+
+    imago_tracker_set_function(f.session, IMAGO_TRACKER_OBJECT_DETECTION);
+    REQUIRE(waitFor([&] { return !tracked(); }, 1000));
+    imago_tracking_start_at(f.session, 0.6f, 0.6f, 0.1f, 0.1f);
+    CHECK(waitFor(tracked, 1000));
+}
+
+TEST_CASE("session: pointing the camera works while the tracker follows a target") {
+    // Bench 2026-12-22: Eagle Eye without a stop first left the gimbal where it was.
+    Fixture f;
+    REQUIRE(waitFor([&] { return f.events.has(IMAGO_EVENT_LINK_UP) && f.state().gimbal_yaw_valid; }, 2000));
+    imago_tracking_start_at(f.session, 0.5f, 0.5f, 0.1f, 0.1f);
+    REQUIRE(waitFor([&] { return f.state().tracking_state == IMAGO_TRACKING_TRACKED; }, 1000));
+    const float yaw = f.state().gimbal_yaw_deg;
+    imago_tracking_point_at(f.session, 0.75f, 0.5f);
+    CHECK(waitFor([&] { return f.state().gimbal_yaw_deg > yaw + 5; }, 1000));
+    CHECK(waitFor([&] { return f.state().tracking_state != IMAGO_TRACKING_TRACKED; }, 1000));
+}
+
+TEST_CASE("session: an unanswered stop is not resent over a newer target") {
+    sim::OrusSimulator::Options options;
+    options.acknowledgeCommands = false;
+    Fixture f(options, [](imago_config& cfg) { cfg.command_timeout_ms = 150; });
+    REQUIRE(waitFor([&] { return f.events.has(IMAGO_EVENT_LINK_UP); }, 2000));
+    const uint32_t stop = imago_tracking_stop(f.session);
+    imago_tracking_start_at(f.session, 0.5f, 0.5f, 0.1f, 0.1f);
+    int32_t result = 99;
+    REQUIRE(f.waitResult(stop, result));
+    CHECK(result == IMAGO_RESULT_CANCELLED);
+    std::this_thread::sleep_for(std::chrono::milliseconds(1200));
+    CHECK(f.state().tracking_state == IMAGO_TRACKING_TRACKED);
+}
+
+TEST_CASE("session: the stop ahead of a new target reports no result of its own") {
+    // The app never asked for it, so its silence would be a notice about nothing.
+    sim::OrusSimulator::Options options;
+    options.acknowledgeCommands = false;
+    Fixture f(options, [](imago_config& cfg) { cfg.command_timeout_ms = 100; });
+    REQUIRE(waitFor([&] { return f.events.has(IMAGO_EVENT_LINK_UP); }, 2000));
+    const float rtt = f.state().command_rtt_ms_avg;
+    const uint32_t cancelled = imago_tracking_stop(f.session);
+    const uint32_t point = imago_tracking_start_at(f.session, 0.5f, 0.5f, 0.1f, 0.1f);
+    int32_t result = 99;
+    REQUIRE(f.waitResult(cancelled, result));
+    CHECK(result == IMAGO_RESULT_CANCELLED);
+    CHECK(f.state().command_rtt_ms_avg == rtt); // no answer came, so nothing to time
+    REQUIRE(f.waitResult(point, result, 3000));
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    int results = 0;
+    for (const auto& e : f.events.events()) {
+        results += e.type == IMAGO_EVENT_COMMAND_RESULT && e.code == MAV_CMD_USER_4;
+    }
+    CHECK(results == 3); // the cancelled stop, the tracker's mode and the point
+}
+
+TEST_CASE("session: tracker mode and AI detection are sent once, even unanswered") {
+    // Payload software v307.54 restarts its tracker on every tracker mode or TRACK_MODE it
+    // receives, even the value it has (flight test 2026-12-21, Herelink + PX4: all eight times
+    // the tracker let go of a target it followed came 0.4-0.8 s after a resend of ours).
+    sim::OrusSimulator::Options options;
+    options.acknowledgeCommands = false;
+    Fixture f(options, [](imago_config& cfg) { cfg.command_timeout_ms = 40; });
+    REQUIRE(waitFor([&] { return f.events.has(IMAGO_EVENT_LINK_UP); }, 2000));
+    const auto modes = [&](float mode) {
+        int n = 0;
+        for (const auto& c : f.simulator.received().commands) {
+            n += c.command == MAV_CMD_USER_4 && c.param1 == 4.0f && c.param2 == 0.0f &&
+                 c.param3 == 0.0f && c.param4 == mode;
+        }
+        return n;
+    };
+    const auto trackModeSets = [&] {
+        int n = 0;
+        for (const auto& p : f.simulator.received().params) {
+            n += std::string(p.param_id, strnlen(p.param_id, sizeof(p.param_id))) == "TRACK_MODE";
+        }
+        return n;
+    };
+
+    f.simulator.clearReceived();
+    imago_tracking_start_at(f.session, 0.3f, 0.4f, 0.1f, 0.1f);
+    imago_tracking_set_mode(f.session, IMAGO_TRACKING_EAGLE_EYE);
+    imago_tracker_set_function(f.session, IMAGO_TRACKER_OBJECT_DETECTION);
+    std::this_thread::sleep_for(std::chrono::milliseconds(600));
+    CHECK(modes(IMAGO_TRACKING_ACTIVE) == 1);
+    CHECK(modes(IMAGO_TRACKING_EAGLE_EYE) == 1);
+    CHECK(trackModeSets() == 1);
+
+    // A stop is still resent: stopping twice restarts nothing.
+    imago_tracking_stop(f.session);
+    CHECK(waitFor([&] { return modes(IMAGO_TRACKING_STOP) >= 2; }, 1000));
+}
+
+TEST_CASE("session: AI detection lost on the way is asked again, unless a target is at stake") {
+    // Sent once and never confirmed, a lost TRACK_MODE left the AI button on and the camera
+    // without detection. The payload's detection stream says which: it runs while AI is on.
+    sim::OrusSimulator::Options options;
+    options.acknowledgeCommands = false;
+    options.loseDetectionSets = 1;
+    Fixture f(options, [](imago_config& cfg) { cfg.command_timeout_ms = 40; });
+    REQUIRE(waitFor([&] { return f.events.has(IMAGO_EVENT_LINK_UP); }, 2000));
+    const auto sets = [&] {
+        int n = 0;
+        for (const auto& p : f.simulator.received().params) {
+            n += std::string(p.param_id, strnlen(p.param_id, sizeof(p.param_id))) == "TRACK_MODE";
+        }
+        return n;
+    };
+    f.simulator.clearReceived();
+
+    SUBCASE("asked again until the boxes come, then left alone") {
+        imago_tracker_set_function(f.session, IMAGO_TRACKER_OBJECT_DETECTION);
+        CHECK(waitFor([&] { return f.state().detection_count > 0; }, 5000));
+        std::this_thread::sleep_for(std::chrono::milliseconds(2500));
+        CHECK(sets() == 2);
+        // Off is confirmed by the silence.
+        imago_tracker_set_function(f.session, IMAGO_TRACKER_OBJECT_TRACKING);
+        std::this_thread::sleep_for(std::chrono::milliseconds(2500));
+        CHECK(sets() == 3);
+        CHECK(f.state().detection_count == 0);
+    }
+    SUBCASE("not once a target was given: it would make the tracker let go") {
+        imago_tracker_set_function(f.session, IMAGO_TRACKER_OBJECT_DETECTION);
+        imago_tracking_start_at(f.session, 0.5f, 0.5f, 0.1f, 0.1f);
+        std::this_thread::sleep_for(std::chrono::milliseconds(2500));
+        CHECK(sets() == 1);
+    }
+}
+
 namespace {
 
 int gbModeSets(const sim::OrusSimulator& simulator, uint32_t* lastValue = nullptr) {
@@ -1493,6 +1718,23 @@ TEST_CASE("session: the joystick never undoes a gimbal mode change") {
     CHECK(neutralSetpoints(f.simulator) == 1);
     CHECK(f.state().gimbal_mode == IMAGO_GIMBAL_MODE_FOLLOW);
     imago_gimbal_set_rate(f.session, 0, 0);
+}
+
+TEST_CASE("session: a gimbal that takes its mode from the autopilot alone refuses a direct one") {
+    // Bench 2026-12-22, GB_FW_FLAG 0: rates obeyed, lock, mapping and neutral ignored. The simulator starts in lock.
+    Fixture f;
+    f.simulator.setParam("GB_FW_FLAG", 0);
+    REQUIRE(waitFor([&] { return f.state().gimbal_control_flags == 0 && f.state().gimbal_valid; }, 3000));
+    int32_t result = 99;
+    const uint32_t follow = imago_gimbal_set_mode(f.session, IMAGO_GIMBAL_MODE_FOLLOW);
+    REQUIRE(f.waitResult(follow, result, 4000)); // well before the 6 s timeout
+    CHECK(result == PARAM_ACK_FAILED);
+    CHECK(f.state().gimbal_mode == IMAGO_GIMBAL_MODE_LOCK);
+    for (const auto& p : f.simulator.received().params) {
+        const std::string id(p.param_id, strnlen(p.param_id, sizeof(p.param_id)));
+        CHECK(id != "GB_MODE");
+        CHECK(id != "GB_FW_FLAG"); // who commands the gimbal is the operator's choice
+    }
 }
 
 TEST_CASE("session: software before v307.54 gets GB_MODE once") {

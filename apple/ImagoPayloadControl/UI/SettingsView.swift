@@ -28,6 +28,8 @@ struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var page: Page = .camera
+    /// Counts "Read again": a new round cancels the one under way.
+    @State private var readRound = 0
 
     var body: some View {
         NavigationStack {
@@ -66,12 +68,14 @@ struct SettingsView: View {
                             joystickSpeedSection
                         }
                     } else if model.isConnected {
+                        PayloadSettingsNotice { readRound += 1 }
                         ForEach(page.sections) { PayloadSettingSection(section: $0) }
                         if page == .thermal {
                             WebIsothermSection()
                             streamSection
                         }
                         if page == .gimbal {
+                            AutoSpeedSection()
                             joystickSpeedSection
                         }
                     } else {
@@ -93,12 +97,10 @@ struct SettingsView: View {
                         .fontWeight(.semibold)
                 }
             }
-            .task(id: "\(page.id)-\(model.link.up)") {
-                // Again when the link comes (back) up; then once more for what stayed silent.
+            .task(id: "\(page.id)-\(model.link.up)-\(readRound)") {
+                // Again when the link comes (back) up, or when asked.
                 guard model.link.up else { return }
-                model.readSettings(page.sections)
-                try? await Task.sleep(for: .seconds(2))
-                model.readSettings(page.sections, onlyMissing: true)
+                await model.loadSettings(page.sections)
             }
             .onChange(of: page) {
                 model.learnGamepadInput(nil)
@@ -346,70 +348,6 @@ struct SettingsView: View {
         case ..<0.45: "Soft"
         case ..<0.75: "Medium"
         default: "Fine"
-        }
-    }
-}
-
-/// One group of payload settings.
-private struct PayloadSettingSection: View {
-    let section: CameraSettingSection
-
-    var body: some View {
-        Section {
-            ForEach(section.settings) { PayloadSettingRow(setting: $0) }
-        } header: {
-            Text(section.title)
-        } footer: {
-            if let footer = section.footer {
-                Text(footer)
-            }
-        }
-    }
-}
-
-/// A setting as a switch or a menu. Until the payload answers, it shows a dash.
-private struct PayloadSettingRow: View {
-    @Environment(AppModel.self) private var model
-    let setting: CameraSetting
-
-    var body: some View {
-        let value = model.cameraValues[setting.id]
-        VStack(alignment: .leading, spacing: 3) {
-            switch setting.kind {
-            case let .toggle(on, off):
-                Toggle(isOn: Binding(get: { value == on },
-                                     set: { model.set(setting, to: $0 ? on : off) })) {
-                    title(known: value != nil)
-                }
-            case .choice:
-                Picker(selection: Binding(get: { value },
-                                          set: { if let new = $0 { model.set(setting, to: new) } })) {
-                    if value == nil {
-                        Text("—").tag(UInt32?.none)
-                    }
-                    ForEach(setting.options, id: \.self) { option in
-                        Text(option.label).tag(Optional(option.value))
-                    }
-                } label: {
-                    title(known: value != nil)
-                }
-            }
-            if let note = setting.note {
-                Text(note)
-                    .font(AppFont.body(12))
-                    .foregroundStyle(Theme.textTertiary)
-            }
-        }
-    }
-
-    private func title(known: Bool) -> some View {
-        HStack(spacing: 6) {
-            Text(setting.title)
-            if !known {
-                ProgressView()
-                    .controlSize(.mini)
-                    .accessibilityLabel("Reading from the payload")
-            }
         }
     }
 }

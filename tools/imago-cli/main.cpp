@@ -83,6 +83,7 @@ constexpr Command kCommands[] = {
     {"web", "web                  read the payload's web IR page (isotherm), printed when it\n"
             "                     answers"},
     {"iso", "iso <0|1> <C> [0|1]  save the web isotherm: on/off, threshold, range (0: -20..150 C)"},
+    {"autospeed", "autospeed <0|1>      the gimbal's Auto Speed (web): slower as the zoom grows"},
     {"restart", "restart service|system  restart the payload's VIO service or the whole system\n"
                 "                     (web)"},
     {"media", "media                list the payload's media files (web), grouped by flight\n"
@@ -557,6 +558,8 @@ int main(int argc, char** argv) {
             float range = 0;
             in >> range;
             id = imago_web_set_isotherm(s, a != 0, static_cast<int32_t>(b), static_cast<int32_t>(range));
+        } else if (cmd == "autospeed" && in >> a) {
+            id = imago_web_set_auto_speed(s, a != 0);
         } else if (cmd == "restart") {
             std::string what;
             in >> what;

@@ -14,10 +14,46 @@ extension AppModel {
         }
     }
 
+    /// Reads a page's settings, asking again for what stays silent. If others were answered, the
+    /// silent ones are settings this payload's software lacks; if none was, reads do not get
+    /// through (Herelink's forwarding, iPad test 2026-12-21).
+    func loadSettings(_ sections: [CameraSettingSection]) async {
+        let ids = Set(sections.flatMap(\.settings).map(\.id))
+        unansweredSettings.subtract(ids)
+        settingsSilent = false
+        settingReads = SettingReads()
+        for _ in 0..<3 {
+            // By what this round answered, not by values known from before.
+            let missing = settingReads.missing(ids)
+            if missing.isEmpty { break }
+            missing.forEach { session?.readCameraParam($0) }
+            guard (try? await Task.sleep(for: .seconds(1.5))) != nil else { return } // page closed
+        }
+        guard isConnected else { return }
+        unansweredSettings.formUnion(ids.filter { cameraValues[$0] == nil })
+        settingsSilent = !ids.isEmpty && settingReads.answered.isDisjoint(with: ids)
+    }
+
+    /// Not one the payload lacks, nor one that does nothing with the values it holds.
+    func shows(_ setting: CameraSetting) -> Bool {
+        setting.applies(given: cameraValues)
+            && (settingsSilent || !unansweredSettings.contains(setting.id) || cameraValues[setting.id] != nil)
+    }
+
+    /// The gimbal's Auto Speed, on the payload's web page.
+    func setAutoSpeed(_ on: Bool) {
+        guard let session, autoSpeedAsked == nil else { return }
+        Haptics.tap()
+        if startWebRequest(session.setAutoSpeed(on), .autoSpeed) {
+            autoSpeedAsked = on
+        }
+    }
+
     /// The payload confirms the new value, which then shows up in `cameraValues`.
     func set(_ setting: CameraSetting, to value: UInt32) {
         guard let session else { return }
         Haptics.tap()
+        settingReads.written.insert(setting.id)
         if setting.id == CameraSettingsCatalog.rangeFinderID {
             setRangeFinderMode(value)
             return
@@ -92,5 +128,21 @@ extension AppModel {
 
     func setGamepadAxis(_ function: GamepadAxisFunction, inverted: Bool) {
         gamepadMapping.axes[function]?.inverted = inverted
+    }
+}
+
+/// What a page's reads brought. A value that follows a change made here is its acknowledgement,
+/// which says nothing about reads.
+struct SettingReads {
+    private(set) var answered: Set<String> = []
+    var written: Set<String> = []
+
+    mutating func arrived(_ id: String) {
+        if !written.contains(id) { answered.insert(id) }
+    }
+
+    /// Those still to ask for.
+    func missing(_ ids: Set<String>) -> Set<String> {
+        ids.subtracting(answered).subtracting(written)
     }
 }

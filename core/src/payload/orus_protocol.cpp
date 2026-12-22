@@ -150,6 +150,64 @@ size_t nearestZoomIndex(std::span<const float> levels, float level) {
     return best;
 }
 
+namespace {
+
+struct ZoomPercent {
+    float level;
+    float percent;
+};
+
+// Combined mode as measured on our Orus L (2026-12-22, logs/cli-20261222-zoom.tlog); 300x is the
+// end of the range. Super resolution is the same curve scaled to end at 25x.
+constexpr std::array<ZoomPercent, 9> kCombinedPercents{{{1, 0},
+                                                        {2, 16.9f},
+                                                        {4, 29.2f},
+                                                        {6, 35.3f},
+                                                        {10, 42.0f},
+                                                        {20, 49.7f},
+                                                        {25, 52.1f},
+                                                        {50, 78.2f},
+                                                        {300, 100}}};
+constexpr float kCombinedPercentAt25x = 52.1f;
+
+float combinedPercent(float level) {
+    for (size_t i = 1; i < kCombinedPercents.size(); ++i) {
+        const auto& a = kCombinedPercents[i - 1];
+        const auto& b = kCombinedPercents[i];
+        if (level <= b.level) {
+            const float t = std::log(std::max(level, a.level) / a.level) / std::log(b.level / a.level);
+            return a.percent + t * (b.percent - a.percent);
+        }
+    }
+    return 100;
+}
+
+} // namespace
+
+float zoomPercentForLevel(int32_t mode, float level) {
+    const float percent = combinedPercent(level);
+    return mode == IMAGO_ZOOM_MODE_SUPER_RESOLUTION
+               ? std::min(100.0f, percent * 100 / kCombinedPercentAt25x)
+               : percent;
+}
+
+int32_t zoomModeFromPercent(float level, float percent) {
+    // Under this both modes read close to 0 % and the curve is not measured.
+    constexpr float kMinLevel = 1.9f;
+    if (!std::isfinite(level) || !std::isfinite(percent) || level < kMinLevel || percent <= 0) {
+        return IMAGO_ZOOM_MODE_UNKNOWN;
+    }
+    if (level > IMAGO_EO_ZOOM_OPTICAL_MAX * 1.02f) {
+        return IMAGO_ZOOM_MODE_COMBINED; // super resolution ends there
+    }
+    // Super resolution reads 1.92 times the combined percentage; in between, neither.
+    const float ratio = percent / combinedPercent(level);
+    if (ratio > 0.8f && ratio < 1.25f) {
+        return IMAGO_ZOOM_MODE_COMBINED;
+    }
+    return ratio > 1.6f && ratio < 2.3f ? IMAGO_ZOOM_MODE_SUPER_RESOLUTION : IMAGO_ZOOM_MODE_UNKNOWN;
+}
+
 float zoomMaxForMode(int32_t mode) {
     switch (mode) {
     case IMAGO_ZOOM_MODE_COMBINED:

@@ -66,6 +66,11 @@ constexpr int64_t kParamReadSpacingNs = 40'000'000;
 // counts as ignored (its status streams at 20 Hz), and how far from the point asked for the
 // box may sit: a tracker snaps to the object near the tap, not to the tap itself.
 constexpr int64_t kTrackingApplyNs = 1'500'000'000;
+// A TRACK_MODE the payload shows no sign of having taken is asked again this often, this many
+// times. Its detection packets come every 100 ms while AI is on.
+constexpr int64_t kDetectionApplyNs = 1'500'000'000;
+constexpr int64_t kDetectionSilenceNs = 500'000'000;
+constexpr int kDetectionResends = 3;
 constexpr float kTrackingPointSlack = 0.08f;
 // A gimbal that turned this much since a tracking command was steering to the new target.
 constexpr float kTrackingSlewDeg = 2.0f;
@@ -296,6 +301,7 @@ void Session::networkLoop() {
         serviceZoomTarget(now);
         watchZoom(now);
         watchTracking(now);
+        watchDetection(now);
         if (model_.linkUp()) {
             serviceParamReads(now);
             periodicRequests(now);
@@ -527,6 +533,7 @@ void Session::recoverLink(int64_t nowNs, int waitMs) {
 
 void Session::onLinkDown(int32_t error, const char* text) {
     clearTrackingExpectation(); // the tracker's state is unknown from here on
+    forgetDetectionWatch();
     emit(IMAGO_EVENT_LINK_DOWN, 0, 0, error, text);
     for (const auto& r : commands_.clear()) {
         emitResult(r);
@@ -563,6 +570,10 @@ void Session::periodicRequests(int64_t nowNs) {
     }
     if (nowNs >= nextZoomModeNs_) {
         link_.send(orus::requestCameraParam(t, orus::param::kZoomMode));
+        link_.send(orus::requestCameraParam(t, orus::param::kControlFlags));
+        if (!model_.hasIsothermThreshold()) {
+            link_.send(orus::requestCameraParam(t, orus::param::kIsothermThreshold));
+        }
         nextZoomModeNs_ = nowNs + (model_.zoomModeKnown() ? kZoomModePeriodNs : kZoomModeRetryNs);
     }
     if (nowNs >= nextGimbalPageNs_) {
@@ -590,13 +601,17 @@ void Session::emitResult(const CommandManager::Result& r) {
     // A gimbal mode is settled by the gimbal's status, not by an answer: it says nothing about
     // the link.
     const bool slowParam = r.isParam && r.paramId == orus::param::kGimbalMode;
-    if (r.result != IMAGO_RESULT_TIMEOUT && !slowParam) {
+    // One cancelled here got no answer to time.
+    if (r.result != IMAGO_RESULT_TIMEOUT && r.result != IMAGO_RESULT_CANCELLED && !slowParam) {
         std::lock_guard lock(metricsMutex_);
         rttLastMs_ = r.roundTripMs;
         rttAvgMs_ = rttAvgMs_ == 0 ? r.roundTripMs : rttAvgMs_ * 0.8f + r.roundTripMs * 0.2f;
         commands_.setRoundTrip(static_cast<int64_t>(rttAvgMs_ * 1e6f));
     }
     if (r.isParam) {
+        if (r.paramId == orus::param::kTrackerFunction && r.result != IMAGO_RESULT_TIMEOUT) {
+            forgetDetectionWatch(); // answered, whatever it said
+        }
         emit(IMAGO_EVENT_PARAM_RESULT, r.requestId, 0, r.result, r.paramId.c_str());
     } else {
         {
@@ -608,6 +623,9 @@ void Session::emitResult(const CommandManager::Result& r) {
                 tracking_.accepted = r.result == IMAGO_RESULT_ACCEPTED;
                 tracking_.pending = tracking_.accepted;
                 tracking_.acceptedNs = monotonicNs();
+            }
+            if (internalStops_.erase(r.requestId) > 0) {
+                return; // the app never asked for it; the target sent with it has its own result
             }
         }
         emit(IMAGO_EVENT_COMMAND_RESULT, r.requestId, r.command, r.result, nullptr);
@@ -727,6 +745,39 @@ void Session::watchTracking(int64_t nowNs) {
         emit(IMAGO_EVENT_TRACKING_IGNORED, e.requestId, static_cast<uint32_t>(state), 0,
              e.stop ? "stop" : "track");
     }
+}
+
+void Session::forgetDetectionWatch() {
+    std::lock_guard lock(trackingMutex_);
+    detection_.pending = false;
+}
+
+// TRACK_MODE is sent once, and through Herelink + PX4 its acknowledgement does not come back, so
+// a lost one left the AI button on and the camera without detection. The payload's detection
+// packets tell: they run while AI is on. Without that sign it is asked again, except when it
+// would cost a target: the tracker restarts on every TRACK_MODE.
+void Session::watchDetection(int64_t nowNs) {
+    const int64_t lastPacketNs = model_.lastDetectionNs();
+    const bool following = model_.trackingState() == IMAGO_TRACKING_TRACKED;
+    bool enabled = false;
+    {
+        std::lock_guard lock(trackingMutex_);
+        if (!detection_.pending || nowNs - detection_.sentNs < kDetectionApplyNs) {
+            return;
+        }
+        enabled = detection_.enabled;
+        const bool applied = enabled ? lastPacketNs > detection_.sentNs
+                                     : nowNs - lastPacketNs > kDetectionSilenceNs;
+        if (applied || following || detection_.resends >= kDetectionResends) {
+            detection_.pending = false;
+            return;
+        }
+        ++detection_.resends;
+        detection_.sentNs = nowNs;
+    }
+    link_.send(orus::setCameraParam(model_.targets(), orus::param::kTrackerFunction,
+                                    enabled ? IMAGO_TRACKER_OBJECT_DETECTION
+                                            : IMAGO_TRACKER_OBJECT_TRACKING));
 }
 
 // ----------------------------------------------------------------------------------------------
@@ -1245,18 +1296,23 @@ uint16_t Session::setpointFlags() const {
     return static_cast<uint16_t>((status & ~orus::kGimbalModeFlags) | mode);
 }
 
+bool Session::modeThroughManager() const {
+    imago_state st;
+    model_.snapshot(monotonicNs(), st);
+    return gimbalProtocol_.load(std::memory_order_relaxed) == IMAGO_GIMBAL_PROTOCOL_MANAGER &&
+           st.gimbal_control_system == config_.system_id &&
+           st.gimbal_control_component == config_.component_id;
+}
+
 void Session::sendModeSetpoint(int times, bool neutral) {
     const auto t = model_.targets();
     const auto flags = static_cast<uint16_t>(setpointFlags() | (neutral ? GIMBAL_DEVICE_FLAGS_NEUTRAL : 0));
     // Through PX4's gimbal manager while this app holds it: no direct commands then
-    // (2026-11-09); PX4 hands the flags on to the gimbal (unverified for the mode bits). PX4
+    // (2026-11-09); PX4 hands lock, follow and neutral on to the gimbal, not mapping (bench
+    // 2026-12-22). PX4
     // ignores the setpoints of anyone else, so without its control the mode goes to the gimbal
     // directly, as GB_MODE did (GB_MODE 4 centred it without the manager's control, 2026-10-27).
-    imago_state st;
-    model_.snapshot(monotonicNs(), st);
-    const bool manager = gimbalProtocol_.load(std::memory_order_relaxed) == IMAGO_GIMBAL_PROTOCOL_MANAGER &&
-                         st.gimbal_control_system == config_.system_id &&
-                         st.gimbal_control_component == config_.component_id;
+    const bool manager = modeThroughManager();
     for (int i = 0; i < times; ++i) {
         if (manager) {
             link_.send(orus::gimbalManagerRate(t, flags, 0, 0));
@@ -1284,6 +1340,14 @@ void Session::serviceGimbalMode(int64_t nowNs) {
     if (a.sends > 0) {
         sendModeSetpoint(a.sends);
     }
+    if (a.fallback && !modeThroughManager() &&
+        model_.gimbalControlFlags() == static_cast<int32_t>(orus::kControlFlagsAutopilot)) {
+        // The gimbal takes its mode from the autopilot alone (GB_FW_FLAG 0) and ignored ours
+        // (bench 2026-12-22): say so now instead of a timeout, and leave the setting alone,
+        // since it decides who commands the gimbal.
+        dropGimbalModeChange(PARAM_ACK_FAILED);
+        return;
+    }
     if (a.fallback) {
         // Software before v307.54 ignores the flags: GB_MODE, once (it answers ~2 s late).
         link_.send(orus::setCameraParam(model_.targets(), orus::param::kGimbalMode,
@@ -1299,7 +1363,7 @@ void Session::serviceGimbalMode(int64_t nowNs) {
     }
 }
 
-void Session::dropGimbalModeChange() {
+void Session::dropGimbalModeChange(int32_t result) {
     uint32_t id = 0;
     {
         std::lock_guard lock(modeMutex_);
@@ -1310,7 +1374,7 @@ void Session::dropGimbalModeChange() {
         r.requestId = id;
         r.isParam = true;
         r.paramId = std::string(orus::param::kGimbalMode);
-        r.result = IMAGO_RESULT_TIMEOUT;
+        r.result = result;
         emitResult(r);
     }
 }
@@ -1383,6 +1447,27 @@ mavlink_param_ext_set_t Session::zoomCommand(float level) const {
                                 static_cast<uint32_t>(index));
 }
 
+std::optional<mavlink_param_ext_set_t> Session::otherZoomCommand(float level) const {
+    if (model_.zoomModeKnown()) {
+        return std::nullopt;
+    }
+    // The camera only follows the setting of the mode it is in and stores the other (bench
+    // 2026-12-22), so until it says its mode both go out: a mode inferred wrong cannot stop
+    // the lens.
+    const int32_t other = zoomMode() == IMAGO_ZOOM_MODE_COMBINED ? IMAGO_ZOOM_MODE_SUPER_RESOLUTION
+                                                                 : IMAGO_ZOOM_MODE_COMBINED;
+    const auto index = orus::nearestZoomIndex(orus::zoomLevels(other), level);
+    return orus::setCameraParam(model_.targets(), orus::zoomLevelParam(other),
+                                static_cast<uint32_t>(index));
+}
+
+void Session::sendZoomLevel(float level) {
+    if (const auto other = otherZoomCommand(level)) {
+        link_.send(*other);
+    }
+    link_.send(zoomCommand(level));
+}
+
 uint32_t Session::zoomRange(float percent) {
     if (!std::isfinite(percent)) {
         return 0;
@@ -1397,6 +1482,9 @@ uint32_t Session::zoomTo(float level) {
     }
     level = snapZoom(level);
     noteOwnZoom(0, level, 0);
+    if (const auto other = otherZoomCommand(level)) {
+        sendTracked(*other);
+    }
     return sendTracked(zoomCommand(level));
 }
 
@@ -1415,7 +1503,7 @@ void Session::setZoomTarget(float level) {
     zoomRepeat_ = true;
     // Send now on the caller's thread when allowed, so the first move has no added delay.
     if (now - zoomLastSentNs_ >= kZoomTargetPeriodNs) {
-        link_.send(zoomCommand(level));
+        sendZoomLevel(level);
         zoomLastSentNs_ = now;
         zoomDirty_ = false;
     } else {
@@ -1427,13 +1515,13 @@ void Session::serviceZoomTarget(int64_t nowNs) {
     std::lock_guard lock(zoomMutex_);
     if (zoomDirty_) {
         if (nowNs - zoomLastSentNs_ >= kZoomTargetPeriodNs) {
-            link_.send(zoomCommand(zoomTarget_));
+            sendZoomLevel(zoomTarget_);
             zoomLastSentNs_ = nowNs;
             zoomDirty_ = false;
         }
     } else if (zoomRepeat_ && nowNs - zoomLastSentNs_ >= kZoomRepeatDelayNs) {
         // Once more in case the last one was lost: the level is absolute, so a repeat is harmless.
-        link_.send(zoomCommand(zoomTarget_));
+        sendZoomLevel(zoomTarget_);
         zoomLastSentNs_ = nowNs;
         zoomRepeat_ = false;
     }
@@ -1586,6 +1674,18 @@ uint32_t Session::setCameraParam(std::string_view id, uint32_t value) {
         // A settings page writing GB_MODE: the mode goes as setpoint flags (software v307.54).
         return value <= IMAGO_GIMBAL_MODE_RESET ? setGimbalMode(static_cast<imago_gimbal_mode>(value)) : 0;
     }
+    // Sent once: software v307.54 restarts its tracker on every TRACK_MODE, even the value it
+    // has, and through Herelink + PX4 its acknowledgement never came, so each resend dropped
+    // the target being followed (flight test 2026-12-21). watchDetection() asks again for one
+    // that was lost.
+    if (id == orus::param::kTrackerFunction) {
+        return sendTracked(orus::setCameraParam(model_.targets(), id, value), 0,
+                           [this, value](uint32_t) {
+                               std::lock_guard lock(trackingMutex_);
+                               detection_ = {true, value == IMAGO_TRACKER_OBJECT_DETECTION,
+                                             monotonicNs(), 0};
+                           });
+    }
     return sendTracked(orus::setCameraParam(model_.targets(), id, value));
 }
 
@@ -1594,11 +1694,37 @@ uint32_t Session::setTrackingMode(imago_tracking_mode mode) {
         return 0;
     }
     if (mode != IMAGO_TRACKING_STOP) {
+        forgetDetectionWatch(); // a TRACK_MODE now would drop the new target
         clearTrackingExpectation(); // a new intent; trackAt() sets its own right after
-        return sendTracked(orus::trackingMode(model_.targets(), mode));
+        dropPendingStop();
+        // Sent once: software v307.54 restarts its tracker on every mode it receives, so a
+        // resend after a late acknowledgement (or one taken by the point sent with it: both are
+        // USER_4) dropped the target (flight test 2026-12-21). A lost one shows as
+        // IMAGO_EVENT_TRACKING_IGNORED; a stop is still resent, stopping twice restarts nothing.
+        return sendTracked(orus::trackingMode(model_.targets(), mode), 0);
     }
-    return sendTracked(orus::trackingMode(model_.targets(), mode), -1,
-                       [this](uint32_t id) { expectTracking(true, id, 0, 0); });
+    return sendTracked(orus::trackingMode(model_.targets(), mode), -1, [this](uint32_t id) {
+        pendingStopId_.store(id, std::memory_order_relaxed);
+        expectTracking(true, id, 0, 0);
+    });
+}
+
+void Session::dropPendingStop() {
+    // An unanswered stop is resent: after a newer target it would stop that one.
+    const uint32_t id = pendingStopId_.exchange(0, std::memory_order_relaxed);
+    if (id == 0) {
+        return;
+    }
+    if (const auto r = commands_.complete(id, IMAGO_RESULT_CANCELLED, monotonicNs())) {
+        emitResult(*r);
+    }
+}
+
+void Session::sendInternalStop() {
+    sendTracked(orus::trackingMode(model_.targets(), IMAGO_TRACKING_STOP), 0, [this](uint32_t id) {
+        std::lock_guard lock(trackingMutex_);
+        internalStops_.insert(id);
+    });
 }
 
 uint32_t Session::trackAt(float x, float y, float w, float h) {
@@ -1609,7 +1735,17 @@ uint32_t Session::trackAt(float x, float y, float w, float h) {
     const float py = std::clamp(y, 0.0f, 1.0f) * orus::kFrameHeight;
     const float pw = w > 0 ? std::min(w, 1.0f) * orus::kFrameWidth : orus::kDefaultTrackBoxPx;
     const float ph = h > 0 ? std::min(h, 1.0f) * orus::kFrameHeight : orus::kDefaultTrackBoxPx;
-    setTrackingMode(IMAGO_TRACKING_ACTIVE);
+    // Software v307.54 (bench 2026-12-22): a mode sent to a tracker that follows a target makes
+    // it let go, and points then do nothing until a stop. So a live tracker gets the point
+    // alone, and any other a stop first. All once: a late stop would undo the start.
+    if (model_.trackingState() == IMAGO_TRACKING_TRACKED) {
+        forgetDetectionWatch();
+        clearTrackingExpectation();
+        dropPendingStop();
+    } else {
+        sendInternalStop();
+        setTrackingMode(IMAGO_TRACKING_ACTIVE);
+    }
     const float nx = px / orus::kFrameWidth, ny = py / orus::kFrameHeight;
     // Sent once, like a photo: the point is a place in the picture, and by the time a resend
     // goes out (an acknowledgement lost on the link) the gimbal has turned towards the target,
@@ -1622,6 +1758,9 @@ uint32_t Session::pointAt(float x, float y) {
     if (!std::isfinite(x) || !std::isfinite(y)) {
         return 0;
     }
+    // A stop first, as in trackAt(): with a tracker that follows a target, the mode alone made
+    // it let go and the gimbal did not move (bench 2026-12-22).
+    sendInternalStop();
     setTrackingMode(IMAGO_TRACKING_EAGLE_EYE); // also drops any pending tracking expectation
     // Sent once, as in trackAt(): a resend after the gimbal turned would aim further off.
     return sendTracked(orus::trackingPosition(
@@ -1650,6 +1789,14 @@ uint32_t Session::setIsotherm(bool enabled, float lowC, float highC) {
     const auto high = static_cast<uint32_t>(std::lround(std::clamp(highC, 0.0f, IMAGO_IR_GAIN_LOW_MAX_C)));
     if (low >= high || !running()) {
         return 0;
+    }
+    if (model_.hasIsothermThreshold()) {
+        // Software v307.54: everything warmer than one threshold, no upper end (2026-12-22).
+        if (static_cast<float>(low) > IMAGO_IR_GAIN_HIGH_MAX_C) {
+            setCameraParam(p::kIrGain, IMAGO_IR_GAIN_LOW);
+        }
+        setCameraParam(p::kIsothermThreshold, low);
+        return setCameraParam(p::kIsothermMode, 1);
     }
     // Each setting is acknowledged and resent on its own, so none is written twice with
     // different values: a late resend can never undo a later one. Region 1 is never switched
@@ -1711,6 +1858,12 @@ uint32_t Session::webSetIsotherm(bool enabled, int thresholdC, int measurementRa
     job.enabled = enabled;
     job.thresholdC = thresholdC;
     job.measurementRange = measurementRange;
+    return queueWeb(job);
+}
+
+uint32_t Session::webSetAutoSpeed(bool on) {
+    WebJob job{WebJob::Kind::AutoSpeed};
+    job.enabled = on;
     return queueWeb(job);
 }
 
@@ -1777,7 +1930,8 @@ bool Session::readIrPage(const net::Endpoint& server, int& status, std::string& 
     return true;
 }
 
-bool Session::readGimbalPage(const net::Endpoint& server, int& status, std::string& error) {
+bool Session::readGimbalPage(const net::Endpoint& server, int& status, std::string& error,
+                             std::map<std::string, std::string>* fields) {
     const auto page = web::httpRequest(server, "GET", web::kGimbalPath, "", kWebTimeoutMs,
                                        kWebConnectTimeoutMs, &webStopping_);
     status = page.status;
@@ -1793,6 +1947,31 @@ bool Session::readGimbalPage(const net::Endpoint& server, int& status, std::stri
     }
     std::lock_guard lock(webMutex_);
     webAutoSpeed_ = autoSpeed->second == "1" ? 1 : 0;
+    if (fields != nullptr) {
+        *fields = values;
+    }
+    return true;
+}
+
+bool Session::saveAutoSpeed(const net::Endpoint& server, bool on, int& status, std::string& error) {
+    std::map<std::string, std::string> fields;
+    if (!readGimbalPage(server, status, error, &fields)) {
+        return false;
+    }
+    const auto saved = web::httpRequest(server, "POST", web::kGimbalPath, web::gimbalForm(fields, on),
+                                        kWebTimeoutMs, kWebConnectTimeoutMs, &webStopping_);
+    status = saved.status;
+    if (!webOk(saved.status)) {
+        error = saved.status == 0 ? saved.error : "the page answered " + std::to_string(saved.status);
+        return false;
+    }
+    if (!readGimbalPage(server, status, error, &fields)) {
+        return false;
+    }
+    if (fields["Auto_Speed"] != (on ? "1" : "0")) {
+        error = "the page did not keep the change";
+        return false;
+    }
     return true;
 }
 
@@ -1806,6 +1985,9 @@ void Session::runWebJob(const WebJob& job, const net::Endpoint& server) {
         break;
     case WebJob::Kind::ReadGimbal:
         ok = readGimbalPage(server, status, error);
+        break;
+    case WebJob::Kind::AutoSpeed:
+        ok = saveAutoSpeed(server, job.enabled, status, error);
         break;
     case WebJob::Kind::Isotherm: {
         const auto saved = web::httpRequest(

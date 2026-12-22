@@ -50,7 +50,13 @@ class PayloadModel {
     uint16_t gimbalFlags() const;
     bool hasStreamUri() const;
     int32_t cameraMode() const;
+    // The camera answers reads of its zoom mode; state's mode may also come from an
+    // acknowledged change or be inferred from the zoom percentage.
     bool zoomModeKnown() const;
+    // The camera has the single-threshold isotherm (C_T_ISO_THR).
+    bool hasIsothermThreshold() const;
+    // GB_FW_FLAG, -1 until read.
+    int32_t gimbalControlFlags() const;
     // Top of the EO zoom range in the current mode, 0 unknown.
     float zoomMax() const;
     // EO zoom level the payload last reported, 0 unknown.
@@ -62,6 +68,9 @@ class PayloadModel {
     // Records a camera mode the payload accepted, before CAMERA_SETTINGS confirms it.
     void setCameraMode(int32_t mode);
     int32_t trackingState() const;
+    // When the payload's last AI detection packet came (0: none). It sends them, with boxes or
+    // without, while TRACK_MODE is 1, and none while it is 0.
+    int64_t lastDetectionNs() const;
     // Centre of the tracking box the payload last reported (normalized), if it is fresh.
     bool trackingBoxCentre(int64_t nowNs, float& x, float& y) const;
 
@@ -85,6 +94,8 @@ class PayloadModel {
     // payload components count.
     bool payloadSystemKnown_ = false;
     uint16_t gimbalFlags_ = 0;
+    bool zoomModeRead_ = false;
+    bool isothermThreshold_ = false;
     // Gimbal yaw as reported, in the frame its flags give (snapshot() derives both frames).
     bool attitudeStatusSeen_ = false;
     float rawYawDeg_ = 0;

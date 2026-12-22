@@ -250,6 +250,10 @@ final class PayloadSession: @unchecked Sendable {
         imago_web_set_isotherm(handle, enabled, Int32(thresholdC), Int32(measurementRange))
     }
 
+    /// The gimbal's Auto Speed on the web page; the value then shows in the state.
+    @discardableResult
+    func setAutoSpeed(_ on: Bool) -> UInt32 { imago_web_set_auto_speed(handle, on) }
+
     /// Restarts the payload's camera software (its VIO service) through the web page: video,
     /// tracking and control drop for a while and come back by themselves.
     @discardableResult

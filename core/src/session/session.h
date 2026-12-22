@@ -18,8 +18,10 @@
 #include <condition_variable>
 #include <functional>
 #include <deque>
+#include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 
@@ -74,6 +76,7 @@ class Session {
 
     // Web settings (imago_web_*)
     uint32_t webReadIrSettings();
+    uint32_t webSetAutoSpeed(bool on);
     uint32_t webSetIsotherm(bool enabled, int thresholdC, int measurementRange);
     uint32_t webRestart(bool fullReboot);
     imago_web_ir_settings webIrSettings();
@@ -138,12 +141,17 @@ class Session {
     float clampZoom(float level) const;
     float snapZoom(float level) const;
     mavlink_param_ext_set_t zoomCommand(float level) const;
+    // The same level for the other zoom mode, while the camera's mode is unknown.
+    std::optional<mavlink_param_ext_set_t> otherZoomCommand(float level) const;
+    void sendZoomLevel(float level);
     void noteOwnZoom(int direction, float target, int64_t coastNs);
     void watchZoom(int64_t nowNs);
     void recordStats(int64_t nowNs);
     void expectTracking(bool stop, uint32_t requestId, float x, float y);
     void clearTrackingExpectation();
     void watchTracking(int64_t nowNs);
+    void watchDetection(int64_t nowNs);
+    void forgetDetectionWatch();
     void emitResult(const CommandManager::Result& r);
     void emit(imago_event_type type, uint32_t requestId, uint32_t code, int32_t result,
               const char* text);
@@ -166,7 +174,12 @@ class Session {
     // Flags every gimbal setpoint carries: the gimbal's own, with the mode of a pending change
     // (or the reported one), never NEUTRAL outside a reset's pulse.
     uint16_t setpointFlags() const;
-    void dropGimbalModeChange();
+    void dropGimbalModeChange(int32_t result = IMAGO_RESULT_TIMEOUT);
+    bool modeThroughManager() const;
+    void dropPendingStop();
+    // The tracker stop that goes ahead of a new target: its result is not an event.
+    void sendInternalStop();
+    std::atomic<uint32_t> pendingStopId_{0}; // the last tracker stop, resent until answered
 
     // Config with owned strings.
     imago_config config_{};
@@ -188,10 +201,10 @@ class Session {
 
     // Web settings: one request at a time, on their own thread.
     struct WebJob {
-        enum class Kind { Read, Isotherm, Restart, ReadGimbal } kind = Kind::Read;
+        enum class Kind { Read, Isotherm, Restart, ReadGimbal, AutoSpeed } kind = Kind::Read;
         uint32_t id = 0;
         bool silent = false; // the core's own read: no IMAGO_EVENT_WEB_RESULT
-        bool enabled = false;
+        bool enabled = false; // the isotherm, or Auto Speed
         int thresholdC = 0;
         int measurementRange = 0;
         bool fullReboot = false;
@@ -202,7 +215,10 @@ class Session {
     // Reads the IR page into webSettings_; false (and why) if it could not.
     bool readIrPage(const net::Endpoint& server, int& status, std::string& error);
     // Reads the GIMBAL page's "Auto Speed" into webAutoSpeed_.
-    bool readGimbalPage(const net::Endpoint& server, int& status, std::string& error);
+    bool readGimbalPage(const net::Endpoint& server, int& status, std::string& error,
+                        std::map<std::string, std::string>* fields = nullptr);
+    // Saves it with the page's other fields as they are, then reads the page back.
+    bool saveAutoSpeed(const net::Endpoint& server, bool on, int& status, std::string& error);
     std::string webHost_;
     uint16_t webPort_ = web::kOrusWebPort;
     std::thread webThread_;
@@ -301,6 +317,16 @@ class Session {
     };
     std::mutex trackingMutex_;
     TrackingExpectation tracking_; // guarded by trackingMutex_
+    std::set<uint32_t> internalStops_; // unanswered yet; guarded by trackingMutex_
+
+    // The last TRACK_MODE asked, until the payload shows it took it (watchDetection).
+    struct DetectionWatch {
+        bool pending = false;
+        bool enabled = false;
+        int64_t sentNs = 0;
+        int resends = 0;
+    };
+    DetectionWatch detection_; // guarded by trackingMutex_
 
     std::mutex recordingMutex_;
     std::shared_ptr<TlogWriter> recorder_; // guarded by recordingMutex_

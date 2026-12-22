@@ -80,20 +80,21 @@ the app showed the super resolution zoom range it read).
 | --- | --- | --- |
 | `C_SOURCE` | View source | 0 EO/IR (PiP), 1 EO, 2 IR, 3 IR/EO (PiP), 4 Sync, 6 side by side |
 | `C_V_REC` | Record source | 0 both, 1 EO, 2 IR, 5 OSD |
-| `TRACK_MODE` | Tracker function | 0 object tracking, 1 AI object detection |
+| `TRACK_MODE` | Tracker function. With 1 the tracker only locks on a detected object, given its box (2026-12-22) | 0 object tracking, 1 AI object detection |
 | `OSD_MODE` | On-screen display | 0 off, 1 debug, 2 status |
 | `RC_MODE` | RC input mode | 0 Gremsy, 1 standard |
 | `GB_MODE` | Gimbal mode, **software before v307.54 only** (see "Gimbal mode" below) | 0 off, 1 lock, 2 follow, 3 mapping, 4 reset |
-| `GB_FW_FLAG` | Gimbal "forward flag" (command list v2.1.0) *(meaning unverified: presumably whose setpoints the gimbal obeys)* | 0 autopilot, 1 onboard computer, 2 SBUS convert |
+| `GB_FW_FLAG` | "Control Flags", new in v307.54: whose **mode flags** the gimbal obeys (measured 2026-12-22, see "Bench test by address") | 0 autopilot, 1 onboard computer, 2 SBUS convert |
 | `LRF_MODE` | Laser rangefinder | 0 1 Hz, 1 4 Hz, 2 10 Hz, 3 off |
 | `C_V_ZM_MODE` | EO zoom mode | 0 combine (optical + digital), 2 super resolution |
-| `C_V_ZM_CB_LV` | Combine zoom level | index 0..23 → 1, 2, 4, 6, ..., 22, 25, 50, 75, ..., 300x. The app's zoom slider stops on these levels and sends this index |
+| `C_V_ZM_CB_LV` | Combine zoom level | index 0..23 → 1, 2, 4, 6, ..., 22, 25, 50, 75, ..., 300x. The app's zoom slider stops on these levels and sends this index. In super resolution mode it is acknowledged but does not set the zoom (2026-12-22, see "Bench test with the updated payload") |
 | `C_V_ZM_SR_LV` | Super resolution level | index 0..12 → 1, 2, 4, ..., 22, 25x. Same, in super resolution mode |
 | `C_V_Z_SPD` | EO zoom speed | 0..7 |
 | `C_T_ZOOM` | IR digital zoom | 0..7 → 1x..8x |
 | `C_T_PALETTE` | IR palette | 0..9, names per thermal core below |
-| `C_T_G` | IR gain (F1 core; **not on our Orus L**, see below) | 0 high (−50..150 °C), 1 low (−50..550 °C) |
-| `C_T_ISO_M` | Isotherm (F1 core; **not on our Orus L**) | 0 off, 1 on |
+| `C_T_G` | IR gain (F1 core; on our Orus L since v307.54) | 0 high (F1 −50..150 °C, ours −20..150), 1 low (up to 550 °C) |
+| `C_T_ISO_M` | Isotherm (F1 core; on our Orus L since v307.54) | 0 off, 1 on |
+| `C_T_ISO_THR` | Isotherm threshold, v307.54 on our Orus L instead of the unit and regions below | −20..1022 °C; everything warmer is coloured red |
 | `C_T_ISO_U` | Isotherm unit (F1 core; **not on our Orus L**) | 0 Kelvin, 1 Celsius |
 | `C_T_RG<n>_TMP` | Isotherm threshold, n = 0..4 (**not on our Orus L**) | upper end of region n, lower end of region n+1, in the unit above |
 | `C_T_RG<n>_CLR_M` | Isotherm region colour mode, n = 0..5 (**not on our Orus L**) | 0 off (palette shows), 2 linear RGB |
@@ -107,7 +108,7 @@ the app showed the super resolution zoom range it read).
 | `C_V_SP` | Shutter speed | 0..21 → 1/1 .. 1/10000 |
 | `C_V_MinSP` | Shutter lower limit | same scale |
 | `C_V_IrP` | Aperture | 5..16 → F14 .. F1.6 |
-| `C_V_BrP_HS` / `C_V_BrP_LS` | Brightness (HS on / off) | 0..41 / 0..37 |
+| `C_V_BrP_HS` / `C_V_BrP_LS` | Brightness (HS on / off); gone in v307.54, which has `C_V_BrP` | 0..41 / 0..37 |
 | `C_V_WB` | White balance | 0 auto, 1 indoor, 2 outdoor, 3 one push, 4 ATW, 5 manual |
 | `C_V_RGAIN`, `C_V_BGAIN` | Manual WB gains | 0..255 |
 | `C_V_FM` | Focus mode | 0 manual, 1 auto, 2 one-push auto |
@@ -120,6 +121,31 @@ the app showed the super resolution zoom range it read).
 | `C_V_NSREDUCT` (+ `2D`, `3D`) | Noise reduction | 0 off, 1..5, 127 manual |
 | `C_V_STZOOM` | Stable zoom | 1 on, 0 off |
 | `C_F_DEFOG` | Lens defog fan | 0 auto, 1 off, 2 on |
+
+New in v307.54, names and values from the camera's own definition *(effects not measured, except
+`GB_SPD_Y`)*. "With" is the value of another setting without which the definition hides it.
+
+| Setting | What | Values | With |
+| --- | --- | --- | --- |
+| `C_F_DEFOG_THR`, `C_F_HSINK_THR` | Fan thresholds | 10..90 (no unit given) | `C_F_DEFOG` 0; `C_F_HSINK` 0 |
+| `C_F_HSINK` (older) | Heatsink fan | 0 auto, 1 off, 2..4 = 25, 50, 75 %, 5 full | |
+| `C_V_GAIN` | Gain | 1..15 → 0..50 dB | `C_V_AE` 3 |
+| `C_V_EXCOMP` | Exposure compensation | 0 off, 1..15 → −10.5..+10.5 dB, 8 = 0 dB | `C_V_AE` not 3 |
+| `C_V_GAINLIMIT` | Gain limit | 4..15 → 10.7..50 dB (two figures each) | |
+| `C_V_AF_SEN` | Autofocus sensitivity | 2 normal, 3 low | |
+| `C_V_VE` | Visibility enhancer | 6 on, 3 off | |
+| `C_V_VE_BR`, `C_V_VE_COMP`, `C_V_VE_COMP_LV` | Its brightness, compensation, level | 0..6; 0 very dark .. 3 bright; 0..2 | `C_V_VE` 6 |
+| `ADV_EO_IMG_ENH` | EO image enhancement | 0 off, 1 CV, 2 SR, 3 both | |
+| `ADV_EO_EIS`, `ADV_DRIFT_COMP` | EO stabilizer, drift compensation | 0 off, 1 on | the second: `ADV_EO_EIS` 1 |
+| `ADV_IR_IMG_ENH`, `ADV_IR_EIS` | IR image enhancement, stabilizer | 0 off, 1 on | |
+| `C_T_IMG_MODE`, `C_T_IMG_TONE` | IR image mode, tone | 0 soft, 1 standard, 2 enhance; 0 warm, 1 cool | |
+| `C_T_DIMMING_MODE`, `C_T_OBSER_MODE` | IR dimming, observation mode | 0..2; 0 observation, 1 temperature | |
+| `C_T_STRIATION` | IR anti-striation | 0 off, 1 on | |
+| `C_T_SPOT_M`, `C_T_SPOT_U`, `C_T_SPOT_S` | IR spot meter, units, size | 0/1; 0 °C, 1 °F, 2 K; 16..128 (ours read 0) | the last two: `C_T_SPOT_M` 1 |
+| `GB_SPD_P`, `GB_SPD_Y` | Gimbal speed limits, tilt and pan | 1..180 °/s (ours 140 and 155) | |
+| `GB_P_PANDRIFT` | Reduce yaw drift | 0 off, 1 on | |
+| `GB_BAUD` | Gimbal serial baud (not in the apps: it could cut the autopilot off) | 1152, 2304, 4608, 9216 (× 100) | |
+| `STORAGE_TYPE` | Photos and videos | 0 internal, 1 SD card | |
 
 IR palettes (`C_T_PALETTE`) as Gremsy's SDK names them for its two thermal cores. **Our Orus L
 has the G1 core**: on 2026-10-16 the operator stepped through the ten indices and each picture
@@ -154,7 +180,8 @@ wrong state. The thresholds are unsigned, so the band starts at 0 °C. Whether t
 core has these settings is what the app checks by reading `C_T_ISO_M`: no answer, no isotherm
 controls.
 
-**Our Orus L has neither** (imago-cli through Herelink at 192.168.144.240, 2026-10-16): reads
+**Our Orus L had neither before software v307.54** (now it has `C_T_G`, `C_T_ISO_M` and one
+threshold, see "Bench test by address") (imago-cli through Herelink at 192.168.144.240, 2026-10-16): reads
 of `C_T_ISO_M`, `C_T_G`, `C_T_ISO_U` and `C_T_RG0_TMP` went unanswered while `C_V_ZM_MODE`
 was answered, and the full parameter list the payload sent the same session (see "Recentre")
 has no `C_T_G`, `C_T_ISO_*` or `C_T_RG*`. Its thermal settings are only `C_T_PALETTE` and
@@ -220,7 +247,7 @@ The payload answers with `COMMAND_ACK` (77).
 
 | p1 | p2 | p3 | p4..p7 | Function |
 | --- | --- | --- | --- | --- |
-| 4 | 0 | 0 | p4: 0 stop, 1 active, 2 Eagle Eye | Tracker mode. *Active* waits for a target; *Eagle Eye* only re-points the gimbal |
+| 4 | 0 | 0 | p4: 0 stop, 1 active, 2 Eagle Eye | Tracker mode. *Active* waits for a target; *Eagle Eye* only re-points the gimbal. Software v307.54 lets go of its target on each *active*, and then ignores points until a stop (2026-12-22): sent once, and not at all to a tracker that follows something |
 | 4 | 0 | 1 | x, y, w, h | Track the object centred at (x, y) with a w × h box, in pixels of a 1920 × 1080 frame. Sent while the tracker is not active, the gimbal only re-points (Eagle Eye behaviour) |
 | 2 | 0 | 4 | p4: level | Zoom to an exact level (1..25x in super resolution mode, up to 300x combined). Did not move a real Orus L in super resolution mode (field test 2026-10-14); the core uses the range zoom instead |
 | 2 | 6 | mode | | IR flat-field correction mode: 0 manual, 1 auto (`imago_ir_set_ffc_mode`) |
@@ -319,12 +346,8 @@ What the core does (`orus::gimbalModeFlags`, `GimbalModeChange`, `Session::setGi
   6 s without it is a timeout. `imago_camera_set_param("GB_MODE", …)` takes the same road.
 - Off is decoded before lock (off keeps the lock bit).
 
-*(Unverified on our updated Orus L, 2026-12-21: which software version it runs, how soon the
-status shows a new mode, whether a joystick moved within the 100 ms pulse cuts the reset short,
-whether `GB_MODE` is now ignored or still acted on, and what PX4 does with the mode bits it
-hands on: in the tests of 2026-11-09 it rewrote our flags 60 as 28, `YAW_LOCK` included, so as
-the gimbal manager it may hold the gimbal in lock whatever the app asks, and its own resent
-setpoints may change the mode.)*
+How all this behaves on our updated Orus L: "Bench test by address, 2026-12-22" below.
+*(Unverified: whether a joystick moved within the 100 ms pulse cuts the reset short.)*
 
 Any other controller that sends setpoints now changes the mode too: QGroundControl, directly or
 through PX4's manager, or another copy of this app. Field report 2026-12-21, after updating the
@@ -336,6 +359,99 @@ Neither the SDK nor the command list v2.1.0 mentions MAVLink's camera tracking c
 now titles `TRACK_MODE` "Do object detection" (0 disable, 1 enable), and the SDK's gamepad
 example tracks with `USER_4` 4/0 alone. *(How QGroundControl tracks is unverified: its `.tlog`
 will say.)*
+
+### Bench test with the updated payload, 2026-12-21 (`logs/imago-2026-12-21T171025.tlog`)
+
+iPad app through Herelink, PX4's gimbal manager in control (primary 1/193). Modes and the
+joystick worked. Two findings:
+
+- **The tracker restarts on every tracker mode and every `TRACK_MODE` it receives**, even the
+  value it already has. The tracker let go of a target it was following eight times, each
+  0.4-0.8 s after a message of ours: five resends of `TRACK_MODE` (the AI button: no
+  `PARAM_EXT_ACK` ever came, so the core resent it four times, ~3.5 s apart) and three resends
+  of `USER_4` 4/0/0 *active* (its acknowledgement came late, or the one for the point sent with
+  it settled it instead: both are `COMMAND_ACK` 31013). Without such a message the tracker held
+  for 7-17 s until stopped. The core now sends tracker modes other than stop, and `TRACK_MODE`,
+  only once. Not measured on software before v307.54.
+- **The zoom slider did nothing because the camera was in super resolution and the app did not
+  know.** `C_V_ZM_CB_LV` 2, 4, 5, then 14, 11, 7, 0, 8 were sent (several acknowledged, result 0)
+  and the EO zoom (`DEBUG` 0) stayed at 2.0, except once from 1.0 to 2.0 after the 14. Reads of
+  `C_V_ZM_MODE` went unanswered (next point), so the core assumed combine mode.
+  Reproduced on 2026-12-22 with `imago-cli` by address (`logs/cli-20261222-sr.tlog`): with
+  `C_V_ZM_MODE` = 2, every `C_V_ZM_CB_LV` is acknowledged but the lens only goes to the stored
+  `C_V_ZM_SR_LV` (1 = 2x), as in the app; `C_V_ZM_SR_LV` moves it. In combine mode
+  `C_V_ZM_CB_LV` 1, 2, 3, 5, 10, 12, 13 and 0 landed exactly on 2, 4, 6, 10, 20, 25, 50 and 1x
+  (`logs/cli-20261222-zoom.tlog`): the level table is unchanged.
+  Since 2026-12-22 the core sends both level settings until the camera has said its mode: the one
+  of the other mode is stored and moves nothing (`logs/cli-20261222-zoomboth.tlog`). Checked on
+  the camera through the forwarded route in super resolution: 4x and 10x reached
+  (`logs/cli-20261222-fix-listen.tlog`).
+- **`CAMERA_SETTINGS.zoomLevel` tells the mode apart** away from 1x: it is a percentage of the
+  mode's own range, sent ~0.5 s after the lens settles. The core infers the mode from it while the
+  setting is unread, and no longer takes it for the zoom factor. Combine: 2x 16.9, 4x 29.2, 6x 35.3, 10x 42.0, 20x 49.7, 25x 52.1, 50x 78.2;
+  super resolution: 2x 32.4, 10x 80.6; 1x is 0 in both. The iPad log showed 32.4 at 2x.
+- **Setting reads are answered by address, not through the forwarded route.** The iPad log has
+  0 `PARAM_EXT_VALUE` for 84 reads, so the settings screen kept waiting on every value. On
+  2026-12-22, same camera, minutes apart: 21 of 21 reads answered by address
+  (`logs/cli-20261222-read.tlog`), 0 of 17 on UDP 14550 (Herelink + PX4 forwarding,
+  `logs/cli-20261222-listen.tlog`) with the payload's data streams arriving. So the new software
+  answers reads, and restarting the camera service is not the remedy for this case. *(Unverified:
+  which hop drops the answers or the reads.)* The payload read `GB_FW_FLAG` 0, and its web page
+  shows version v3.7.0.14.
+
+### Bench test by address, 2026-12-22
+
+Mac to 192.168.144.240:14566 (`imago-cli` and scripts sending as 1/193). Every setting changed
+was put back.
+
+- **Direct mode flags only work with `GB_FW_FLAG` = 1.** With 0 (as we found it) the gimbal obeyed
+  direct rates but ignored lock, mapping and `NEUTRAL` (`logs/cli-20261222-modes.tlog`). With 1 all
+  worked and showed in ~0.15 s; mapping reads as `DEBUG` 24 = 16384 and pitches to −90°; a reset
+  recentred in ~3.5 s (`…-fwflag.tlog`). The core reads the setting (`gimbal_control_flags`), and
+  with 0 refuses a direct mode after 2 s (result 2). It never writes it: it decides who commands
+  the gimbal.
+- **Through PX4's manager** lock, follow and center work with 0 (`…-mgr.tlog`), and lock, follow and
+  rates with 1 too (`…-mgr-fw1.tlog`). PX4 drops the mapping bit, so mapping does not. PX4 does not
+  force `YAW_LOCK`: it forwards what was asked (60 as 28, 44 as 12).
+- **`GB_MODE` is gone.** The list now has 78 settings. Gone too: `C_V_BrP_HS/_LS`,
+  `C_V_GAIN_HS/_LS` (now `C_V_BrP`, `C_V_GAIN`). New: `ADV_*`, `C_F_DEFOG_THR`, `C_F_HSINK_THR`,
+  `C_T_DIMMING_MODE`, `C_T_G`, `C_T_IMG_*`, `C_T_ISO_M/THR`, `C_T_OBSER_MODE`, `C_T_SPOT_*`,
+  `C_T_STRIATION`, `C_V_AF_SEN`, `C_V_EXCOMP`, `C_V_F_SPD`, `C_V_GAINLIMIT`, `C_V_VE*`, `C_V_Z_SPD`,
+  `GB_BAUD`, `GB_DEBUG_MODE`, `GB_FW_FLAG`, `GB_P_PANDRIFT`, `GB_SPD_P/Y`, `OSD_VALUE`,
+  `STORAGE_TYPE`. The camera serves their names and values itself:
+  `http://<payload>:9000/orusL_camera_g1_def.xml`. All 77 it defines answered a read by name.
+- **`GB_SPD_Y` caps the joystick** (`logs/bench-20261222-speedlimit.tlog`, direct, Auto Speed off):
+  asked for ±40°/s, the gimbal panned at 41-44 with the limit at 155, 24.8-25.7 at 25 and 10.3-10.6
+  at 10; applied at once. *(`GB_SPD_P` for tilt, and either one's effect on angles and tracking, not
+  measured.)*
+- **Tracker** (`logs/bench-20261222-track*.tlog`, `…-person1.tlog`), `TRACK_MODE` 0:
+  - *active*, or `TRACK_MODE` even with the same value, sent while it follows a target makes it
+    let go (state 0) every time. Points are then ignored (0 of 4) until a stop.
+  - A point alone, while it follows, moves it to the new target (5 of 5).
+  - Stop + active + point, back to back, locked 11 of 11 from stopped or let go, 5 of 6 while
+    following. The core sends the point alone to a live tracker and this otherwise.
+- **With `TRACK_MODE` 1 it only locks on what the camera detects**, with the size of its box: a
+  128 × 128 box on empty wall, or at the centre of a detected object, never locked; a person's own
+  box did 16 of 16, with or without the stop. While it follows, no detection boxes arrive.
+- **Eagle Eye** while the tracker follows a target makes it let go and does not turn the gimbal
+  (+0.1°); with a stop first it did (+15.9°, `logs/bench-20261222-eagle.tlog`), so the core sends
+  one.
+- **Centring depends on the zoom.** At 1x the gimbal always brought an off-centre target in (15.5° in
+  1 s, up to 33°/s). At 2x and 4x the tracker locked but the box usually stayed off-centre and the
+  gimbal still (1 of 12 centred; `…-eagle.tlog`, `…-zoomcentre.tlog`). *(Cause unverified; the target
+  at that spot was a dark wall.)* Auto Speed on made no difference at 1x (1.05 s against 0.99, peak
+  22-26°/s against 29-33); zoomed in, a walking person was lost with it on and off.
+- **Zoom while tracking** keeps the target, and the box grows with it: 1x to 3.7x and back with the
+  continuous zoom, 1x to 10x by levels, on a still object. It was lost (state 2) after the jump
+  10x → 2x, and with a walking person once zooming out from 2.7x and once going from 2x to 4x.
+- **MAVLink's standard tracking works**: `CAMERA_INFORMATION.flags` 4047 announces it and
+  component 101 accepts `CAMERA_TRACK_POINT`, `_RECTANGLE` and `CAMERA_STOP_TRACKING`; they drive
+  the same tracker and let go of a target in the same way. Probably how QGroundControl tracks.
+- **Isotherm** (`logs/bench-20261222-heater*.tlog`, a patio heater): `C_T_ISO_M` / `C_T_ISO_THR` are
+  the web page's isotherm, whole °C, applied at once; `C_T_ISO_U` and `C_T_RG*` are rejected
+  (result 2). For 2-6 s after switching it on or lowering the threshold the camera colours the
+  **whole** picture red, then only what is warmer.
+- Versions: `DEBUG` 16..18 = 1.0.9, web page v3.7.0.14.
 
 ### Also new in the SDK and the command list (read 2026-12-21; not used by the core)
 
@@ -431,6 +547,12 @@ against the gimbal: it is not known what it reports when it hits the stop.)*
   ~17-19°/s for 20, pan ~30°/s for 30; 2026-10-28), but starts ~0.5-0.7 s late and keeps going
   at full speed ~0.7 s after the stop, so it stops ~1.5 s later (15-30° past at 20-30°/s).
   *(Unverified: whether gTune's control smoothing, `RC_LPF_*`, causes that lag.)*
+- **Software v307.54 (2026-12-22, `logs/bench-20261222-autospeed.tlog`, pan at ±15°/s, direct): both are
+  fixed.** Autospeed off: 14.2-16.6°/s at 1x, 4x and 10x, and no coast after the stop. On: 15-20°/s
+  at 1x, 4.1-4.3 at 4x, 1.6-1.7 at 10x, so the rate is divided by the zoom, as it should. The apps
+  already stop their own zoom compensation while it is on. *(Not measured: pitch, through PX4,
+  and slow rates with it on: at 10x a rate under ~20°/s should fall below the 2°/s floor, though
+  15°/s still turned at 1.6.)*
 - Rate floor (Autospeed off, through PX4's gimbal manager, 2026-11-09, `logs/umbral-20261109-1234`):
   rates under about 2°/s are **ignored**: 0.25, 0.5, 0.75, 1 and 1.5°/s did not move it in 5-9 s,
   pan or pitch, either direction; 2 and 3°/s gave 1.94-2.06 and 2.98-3.07°/s. The same at zoom
@@ -868,13 +990,17 @@ server is Werkzeug's development server on Python). Plain HTML forms rendered on
 
 - `GET /setup-gimbal` (read 2026-11-09, `logs/web-gimbal.html`): "Gimbal Control" has
   `<select name="Auto_Speed">` (1 Enable, 0 Disable) and posts to the same URL with
-  `submit=Apply` *(the post not tried)*. The page also uploads gimbal and heat-controller
+  `submit=Apply` (it worked on 2026-12-22 with the whole form, `Motors_Power`, `Angle_Ctrl_Mode` and
+  `Gimbal_Baudrate` as read; applied at once). The page also uploads gimbal and heat-controller
   firmware and loads the gimbal's settings by script from `GET /get-gimbal-settings` (JSON
   with the gTune parameters `STIFF_*`, `PWR_*`, `FILTER_OUT`, `GYRO_LPF`, `FLW_*`, …)
   *(not read yet)*.
 
 The core implements the isotherm and the restarts (`imago_web_*`, `core/src/web/`), and reads
-Auto Speed by itself (`imago_state.gimbal_auto_speed`).
+Auto Speed by itself (`imago_state.gimbal_auto_speed`). `imago_web_set_auto_speed` reads the page,
+posts the four fields with only that one changed and reads it back (checked on the camera on
+2026-12-22, from `imago-cli` and from the iOS app; the other three stayed). What a post with only
+some of the fields does is not known; `orus-sim` answers it with a 400.
 
 ## Media files (HTTP, port 8000)
 
@@ -980,6 +1106,20 @@ when detection is off, so silence for 1.5 s means "no boxes".
 | +8 | u16 | track ID (0 = none yet) |
 | +10 | u8 | class ID (COCO-80 on EO; a different model on IR) |
 | +11 | u8 | confidence, 0..255 → 0..1 |
+
+The core sends `TRACK_MODE` once (it restarts the tracker) and checks these packets: with none
+1.5 s after asking for 1, or packets still coming after asking for 0, it asks again, up to three
+times, never while the tracker follows a target or after a new one was given.
+
+**No packets at all with `TRACK_MODE` 1: the detection model** (software v307.54, bench 2026-12-22,
+12:57-13:03). `TRACK_MODE` read back 1, a person in the picture, and no packet, neither through the
+Herelink's forwarding nor by address with the stream asked for again; the same in Sync with the
+tracker in Eagle Eye and in EO with the tracker stopped, and all 77 settings as at 12:21. At 12:02
+the boxes had come. Setting the model again on the web page (`/setup-custom-models`, "Default
+Models", **Apply**) brought them back. That page lists the models of each camera (ours:
+`GREMSY_EO_COCO_CONFIG`, `GREMSY_IR_CUSTOM_CONFIG`) but does not mark the one in use, so an app
+cannot tell. Neither the core nor the bench scripts ever wrote to it; what changed the model is not
+known *(whether saving another page, such as the gimbal's, does it is unverified)*.
 
 ## Other telemetry
 

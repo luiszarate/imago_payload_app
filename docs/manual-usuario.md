@@ -347,6 +347,16 @@ Riel derecho:
   reenvía, porque para entonces el gimbal ya giró y el mismo punto de la imagen caería en otro
   lugar (el seguimiento parecía tomar un segundo punto un poco al lado, 2026-11-17). Si no
   pasa nada, vuelva a tocar.
+- Con el software del payload v307.54 o posterior, el seguimiento ya no necesita **AI**. Ese
+  software reinicia el seguimiento cada vez que recibe la orden de seguir o el botón **AI**, y
+  suelta el objetivo. Por eso la app manda cada una una sola vez (antes la reenviaba si la
+  confirmación tardaba, y el objetivo se perdía; prueba del 2026-12-21). Tocar **AI** mientras
+  sigue un objetivo también lo suelta: vuelva a tocarlo en el video.
+- Con **AI** activo la cámara solo sigue objetos que ella detecta: toque dentro de un recuadro. Para
+  seguir cualquier otra cosa, apague **AI** y toque el punto.
+- Puede usar el zoom mientras sigue un objetivo. Hágalo poco a poco: con saltos grandes (por ejemplo,
+  de 10x a 2x) o con alguien caminando a veces lo pierde (pruebas del 2026-12-22).
+- Enganche el objetivo a 1x y después acerque: con zoom, la cámara a veces lo sigue sin centrarlo.
 - Si el payload acepta la orden pero su tracker no obedece, aparece "Payload accepted … Try
   changing the view, or restart the camera service in Settings." Cambiar la vista suele
   destrabarlo. Si no basta (pasa sobre todo en sesiones largas), use **Settings → Camera →
@@ -429,7 +439,7 @@ La app recuerda la última banda usada.
 **Limitaciones**
 
 - Gremsy documenta la isoterma por control y la ganancia solo para uno de sus núcleos
-  térmicos. La app pregunta a la cámara al entrar en vista IR: si no responde, **ISO** usa la
+  térmicos. La app pregunta a la cámara al entrar en vista IR: si no tiene una banda, **ISO** usa la
   isoterma de la página web. La Orus L que probamos (16 de octubre de 2026) no la ofrece por
   control.
 - La cámara ajusta sola el rango de color de la paleta a la escena; no existe un ajuste para
@@ -549,6 +559,13 @@ descargan para abrirlos en un programa de análisis térmico.
 Botón **Settings** (engrane). Los ajustes de la cámara se leen del payload al abrir cada
 página; un guion "—" indica que aún no responde.
 
+En iPad, iPhone y Mac la app pregunta tres veces (unos 5 segundos). Si la cámara contesta otros
+ajustes pero uno no, ese ajuste se oculta: su software no lo tiene. Si no contesta ninguno, cada uno
+dice "No answer" y arriba aparece un aviso con **Read again**; los cambios pueden aplicarse aun así.
+Los ajustes marcados con (v307.54) necesitan ese software del payload o uno posterior, y por ahora
+solo están en iPad, iPhone y Mac. Algunos solo aparecen cuando sirven: por ejemplo, **Shutter** solo
+con **Exposure mode** en Shutter priority o Manual. Un deslizador se envía al soltarlo.
+
 | Página / sección | Ajustes |
 | --- | --- |
 | **Display** | Keep the picture clear of the camera rail (activado por defecto; ver sección 4). **Show notices** oculta todos los avisos (los badges de video se mantienen); con avisos activos, **Warn when others command the camera** (zoom movido sin la app, comandos del autopiloto o de una estación de tierra) y **Show video and payload diagnostics** (video por TCP, "catching up", mensajes de estado del payload) se pueden apagar por separado; los avisos esenciales (enlace, comandos rechazados, foto, grabación) siguen. Todo de la app, se cambia sin conexión |
@@ -556,16 +573,24 @@ página; un guion "—" indica que aún no responde.
 | **Marked points** | Lista de puntos marcados (más reciente arriba; deslizar para borrar), **Share as KML (maps)** y **Share as CSV (spreadsheet)**. Se guarda en el dispositivo |
 | **MAVLink log** | Detailed log (link debugging), desactivado por defecto: ver sección 12 |
 | **Zoom** | Zoom mode (Combined 300× / Super resolution 25×), Zoom speed, Stable zoom |
-| **Focus** | Focus mode (Auto, Manual, One-push), Focus speed |
+| **Focus** | Focus mode (Auto, Manual, One-push), Focus speed, **Autofocus sensitivity** (v307.54) |
+| **Exposure** (v307.54) | **Exposure mode** (Auto, Shutter priority, Iris priority, Manual) y, según el modo, **Shutter**, **Aperture**, **Gain**, **Exposure compensation** y **Gain limit**. **High sensitivity** para poca luz |
 | **Image** | Defog y nivel, Stabilization (EIS) y nivel, Noise reduction, Flicker reduction, Flip image |
-| **Day / night** | IR-cut filter (Auto/Manual) y su posición manual, Lens heater |
+| **Day / night** | IR-cut filter (Auto/Manual) y su posición manual, **IR-cut threshold** (v307.54). En Android y escritorio, también Lens heater |
 | **Overlay** | Payload OSD in the video (texto que la cámara dibuja en el video y en sus grabaciones) |
 | **Thermal** | Palette (por nombre) y Digital zoom; los mismos que la barra térmica |
 | **Isotherm (payload web settings)** | Isotherm, Threshold, Measurement range y **Save to payload** (sección 8) |
 | **Stream** | Para el video que sirve la propia Orus L, no el de un Herelink (que tiene su propio codificador). **EO** / **IR** elige la cámara; para ella, **Video bitrate** (1 a 8 Mb/s; un bitrate menor pierde menos paquetes en un enlace débil, menos imagen congelada) y **Picture size** (EO: 1920×1080, 1280×720, 960×540; IR: 1280×1024 a 160×128). El payload no reporta estos ajustes: se marca lo pedido en esta sesión ("—" antes) y "now" es el bitrate que está llegando. Sin verificar en la Orus L. Antes la app mandaba el bitrate a la cámara 0, que los ejemplos de Gremsy no usan: si alguna vez se aplicó, no se sabe |
 | **Laser range finder** | **Measurements per second** (en PC "Measurements"): **1 Hz**, **4 Hz**, **10 Hz** u **Off**. Se muestra lo pedido al instante y se vuelve a leer del payload 1.5 s después: por Herelink su respuesta a menudo no llega aunque el cambio se aplica (2026-11-13). Puede salir "Range finder: no response from the payload" aun así; vale lo que muestra la lectura |
 | **Map** | **Show the map** (sección 4). **Offline map**: **Latitude, °**, **Longitude, °** y **Radius, km** de la zona de vuelo (se llenan con la última posición del avión), **Download satellite** / **Download street map** (zoom 11 a 16: unos 200 mosaicos por estilo para 3 km de radio, un par de minutos cada uno, de uno en uno por cortesía con el servidor; **Closest zoom too (17)** agrega el zoom más cercano, calles y edificios de cerca, con unas tres veces los mosaicos y la espera. Sin él, el mapa a zoom 17 o 18 se ve como cuadrícula), **Stop**, cuánto hay guardado y **Delete satellite** / **Delete street map** (con confirmación). **Tile sources**: dirección y crédito de cada mapa (por defecto calles de OpenStreetMap y satélite Esri World Imagery), **Save** y **Restore defaults**. Solo se guarda una dirección que empiece con `https://` (o `http://`) y tenga `{z}`, `{x}` y `{y}`; si no, la app dice qué falta. Una respuesta que no es imagen (p. ej. la página de login del Wi-Fi de un hotel) o pasa de 2 MB no se guarda: cuenta como fallo y se vuelve a pedir en la siguiente descarga. Ambos son servicios públicos para ver en línea: para uso frecuente, poner un proveedor propio. Descargar con internet, antes de ir al avión |
-| **Gimbal** | Mode, RC input (Gremsy / Standard) |
+| **Fans** | **Lens defog** (antes "Lens heater") y **Heatsink**: Auto, encendido o apagado. En Auto, cada uno tiene su umbral (v307.54). Deje **Heatsink** en Auto: enfría la cámara |
+| **Storage** (v307.54) | **Photos and videos go to**: Internal storage o SD card |
+| **Visibility** (v307.54) | **Visibility enhancer** (de la cámara EO) con brillo y compensación; **Payload enhancement**, **Payload stabilization** y **Drift compensation** (del payload). Sin medir si retrasan el video: pruébelos en tierra |
+| **Thermal image** (v307.54) | **Image mode**, **Tone**, **Dimming**, **Observation mode**, **Anti-striation**, **Payload enhancement**, **Payload stabilization** |
+| **Spot meter** (v307.54) | Medidor de temperatura en un punto: encendido, **Units** y **Size** |
+| **Gimbal** | RC input (Gremsy / Standard). Con software anterior a v307.54, Mode; con el nuevo el modo se cambia en el panel del gimbal y aquí aparecen **Mode commands from** (Autopilot, Onboard computer, SBUS: de quién acepta los modos la cámara. Con **Payload IP** y sin el gimbal manager del autopiloto, Lock y Follow necesitan **Onboard computer**; por el autopiloto funcionan con cualquiera de los dos) y **Reduce yaw drift** |
+| **Gimbal speed limits** (v307.54) | **Pan limit** y **Tilt limit**, de 1 a 180 °/s: el gimbal nunca gira más rápido, pida lo que pida el joystick (medido en giro el 2026-12-22). Si la cámara se siente lenta aunque **Pan speed** sea alta, revise este límite |
+| **Auto Speed (payload web settings)** | Enciende o apaga el **Auto Speed** de la cámara: baja la velocidad del gimbal conforme aumenta el zoom, para cualquier app o control. Con él encendido, la **Zoom compensation** de la app se bloquea para que no se sumen. Se guarda en la página web de la cámara, así que el perfil necesita la IP del payload. Interruptor solo en iPad, iPhone y Mac; Android y escritorio solo lo leen |
 | **Sticks and on-screen joystick** | Velocidad máxima, **Fine aim** (activo por defecto: el gimbal ignora velocidades menores de 2 °/s, así que los movimientos lentos del joystick lo apuntan por ángulo y el primer tramo de la palanca ya mueve la cámara aun con zoom; al soltar se queda donde apuntaba. Al pasar de un movimiento rápido a uno lento, la cámara se detiene un momento antes de seguir despacio), **Zoom compensation**, curva (lineal a fina) y zona muerta. Zoom compensation dice cuánto baja la velocidad al hacer zoom: *None* gira igual de rápido (°/s) con cualquier zoom; *Full* mantiene la imagen moviéndose al mismo paso en pantalla; el valor indica además la velocidad de pan a fondo con zoom 10×. Por defecto 50 %. Si el **Auto Speed** de la página web del payload (GIMBAL) está encendido, la compensación se apaga sola, porque el gimbal ajusta su propia velocidad; el ajuste lo indica. Si con el zoom al máximo cuesta seguir un blanco, bájala poco a poco hacia *None*; para movimientos finos con poco zoom, sube la curva hacia *Fine* |
 | **D-pad and buttons** | Velocidad fija para crucetas y botones |
 | **Controller** | Asignación de botones y ejes (sección 11) |
@@ -637,7 +662,7 @@ al terminar.
 | El chip de radio está en ámbar o rojo | El enlace del Herelink se está degradando: acercar el avión, revisar antenas y su orientación. El rojo (SNR bajo 3 dB) es lo que se vio antes de cada corte en el vuelo del 2026-11-17 |
 | "No radio" en rojo | El Herelink no ha reportado su radio en más de 5 s: el enlace probablemente se cortó. Si el video y el gimbal siguen respondiendo, el reporte se perdió y basta esperar |
 | No aparece el chip de radio | No llega el reporte del Herelink: con **Payload IP**, encender **Aircraft telemetry** (lo trae el mismo reenvío); detrás de un router propio, ver la fila del router |
-| "AI detection is on, but no boxes reach the app on this link" | Las cajas de detección no llegan por ese enlace (Herelink con reenvío de PX4, 2026-11-13). Probar la conexión directa a la Orus L |
+| "AI detection is on, but no boxes reach the app on this link" | O no llegan por ese enlace (Herelink con reenvío de PX4, 2026-11-13; probar la conexión directa a la Orus L), o la cámara no está detectando. Si hay personas o vehículos claros a la vista, abra la página web de la cámara, **CUSTOM MODELS**, elija el modelo de cada cámara en **Default Models** y pulse **Apply** (así volvió el 2026-12-22). La página no muestra cuál está activo |
 | Hay control pero no video | Revisar la URL RTSP; probar **Transport** = TCP; en Android, que los datos móviles no estén tomando la ruta (la app se ata a la red del payload); en Windows, permitir la app en el firewall para redes privadas (si bloquea UDP entrante, "Video over TCP: UDP did not get through" es correcto) |
 | Video a saltos | Mirar "Frame gaps" en el HUD; probar **Smoothing** 50–200 ms o **Keep Wi-Fi awake**; en laptops, desactivar el ahorro de energía del Wi-Fi. En los equipos que solo miran, usar un perfil **View only**: su buffer cubre pausas de hasta 1 s |
 | "VIDEO FROZEN" o "VIDEO RECONNECTING…" repetidos | El enlace deja de entregar video por ratos (prueba 2026-11: por Herelink, tanto en Wi-Fi como en USB tethering). Bajar el bitrate en **Settings › Stream**; en Windows con tethering USB, quitar el ahorro de energía del adaptador RNDIS en el Administrador de dispositivos; grabar un `.tlog` con **Detailed log** y mirar "Frame gaps" en el HUD para el análisis |
@@ -649,6 +674,11 @@ al terminar.
 | El gimbal cambia solo entre **Lock** y **Follow**, o "Gimbal mode" no se confirma | Con el software del payload v307.54 o posterior el modo va en cada orden de movimiento: QGroundControl, el autopiloto como gimbal manager u otra app pueden cambiarlo. Deje un solo equipo mandando órdenes al gimbal y elija el modo de nuevo |
 | "Zoom moved without this app" / "Others' commands" sube | Otro equipo (autopiloto, estación de tierra) está comandando el payload |
 | El seguimiento no obedece | Cambiar la vista y volver a intentar; si sigue, **Settings → Camera → Restart camera service…** |
+| El seguimiento suelta el objetivo a los pocos segundos | Con el payload v307.54, cualquier orden de seguir o un toque de **AI** reinicia el seguimiento. Desde la versión de la app del 2026-12-21 se mandan una sola vez. Si aún lo suelta, evite tocar **AI** mientras sigue y vuelva a tocar el objetivo |
+| El slider de zoom cambia el número, pero la imagen no se acerca | Pasaba con la cámara en super resolución y **Listen (forwarded)**. Corregido el 2026-12-22: actualizar la app |
+| Un modo del gimbal (lock, follow, mapping) o **CENTER** no hace nada con **Payload IP** | El ajuste "Control Flags" de la cámara está en Autopilot y el gimbal solo acepta modos del autopiloto. Usar el gimbal manager (el valor por defecto), o poner ese ajuste en "Onboard computer". Mapping no funciona a través del autopiloto |
+| Al encender la isoterma toda la imagen se pone roja | Es la cámara: tarda de 2 a 6 segundos en aplicar un umbral nuevo. Después colorea solo lo más caliente que el umbral |
+| Los ajustes de la cámara se quedan cargando o dicen "No answer" | Con **Listen (forwarded)** las respuestas de la Orus L a esas lecturas no llegan (0 de 17 el 2026-12-22, contra 21 de 21 por IP). Conectar con **Payload IP** (`192.168.144.240`) |
 | Imagen térmica con manchas o bandas | La cámara se recalibra sola (FFC); revisar en su página web que "FFC Mode" esté en automático |
 | No aparece **ISO** | La cámara no respondió a la isoterma; no está disponible en ese sensor |
 

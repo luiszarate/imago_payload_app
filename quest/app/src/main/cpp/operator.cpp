@@ -249,6 +249,9 @@ void Operator::handleEvent(const imago_event& e) {
             }
             break;
         }
+        if (e.result == IMAGO_RESULT_CANCELLED) {
+            break; // a stop still unanswered when a new target replaced it
+        }
         if (e.result == IMAGO_RESULT_ACCEPTED) {
             if (what == "Photo") {
                 notice("Photo taken");

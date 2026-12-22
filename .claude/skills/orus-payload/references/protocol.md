@@ -76,7 +76,7 @@ settings". Not on our Orus L: `C_T_G`, `C_T_ISO_*`, `C_T_RG*` (F1 core only); `C
 
 | p1 | p2 | p3 | p4.. | Function |
 | --- | --- | --- | --- | --- |
-| 4 | 0 | 0 | p4 0 stop, 1 active, 2 Eagle Eye | Tracker mode |
+| 4 | 0 | 0 | p4 0 stop, 1 active, 2 Eagle Eye | Tracker mode; v307.54 lets go of its target on each *active* and then needs a stop; with `TRACK_MODE` 1 only detected boxes lock |
 | 4 | 0 | 1 | x, y, w, h (1920×1080 px) | Track at point; if tracker not active, only re-points |
 | 2 | 0 | 4 | level | Zoom to level — did **not** move a real Orus L; unused |
 | 2 | 6 | mode | | IR FFC mode 0 manual / 1 auto |

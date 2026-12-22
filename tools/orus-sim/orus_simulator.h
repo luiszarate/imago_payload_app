@@ -25,6 +25,12 @@ class OrusSimulator {
         uint16_t port = 14566;            // MAVLink port we listen on (0 = any free port)
         std::string streamUri = "rtsp://127.0.0.1:8554/live";
         bool acknowledgeCommands = true;  // false: never send COMMAND_ACK / PARAM_EXT_ACK
+        // false: PARAM_EXT_REQUEST_READ goes unanswered, as through Herelink + PX4 forwarding
+        // (0 of 17 on 2026-12-22, against 21 of 21 by address).
+        bool answerReads = true;
+        // The first this many TRACK_MODE settings are lost on the way: received, but neither
+        // applied nor acknowledged.
+        int loseDetectionSets = 0;
         float headingDeg = 30;            // vehicle heading reported as delta_yaw
         // Push mode (like Herelink): send to this endpoint before anyone talks to us.
         std::optional<net::Endpoint> pushTo;
@@ -51,6 +57,9 @@ class OrusSimulator {
         // The IR camera has Gremsy's F1 gain and isotherm settings (C_T_G, C_T_ISO_*,
         // C_T_RGn_*). false: it neither answers nor accepts them.
         bool isotherm = true;
+        // With isotherm: software v307.54's single threshold (C_T_ISO_THR) instead of the
+        // regions and the unit, which it rejects (bench 2026-12-22).
+        bool isothermThreshold = false;
         // How fast the gimbal really turns for the rate asked. A real Orus L turned at about
         // a quarter of it (ground tests 2026-10-27, docs/protocol/orus-l.md).
         float gimbalRateScale = 1.0f;
@@ -111,6 +120,8 @@ class OrusSimulator {
     void zoomFromElsewhere(float level, uint8_t system, uint8_t component);
     // Options::ignoreTracking, switchable while running.
     void setIgnoreTracking(bool ignore) { ignoreTracking_.store(ignore); }
+    // Changes a camera setting as if from the camera's own page: nobody is told.
+    void setParam(const std::string& id, uint32_t value);
     // IR flat-field corrections triggered so far.
     int ffcCount() const { return ffcCount_.load(); }
     // The encoder settings of a camera's stream (imago_stream_camera), as last set: bit/s and
@@ -140,6 +151,7 @@ class OrusSimulator {
     void sendDebug(uint8_t index, float value);
     void sendDetections();
     void sendCaptureStatus();
+    void sendCameraSettings();
     void sendStorage();
     void sendStreamInfo();
     void sendComponentInfo();
@@ -188,6 +200,9 @@ class OrusSimulator {
     std::array<std::atomic<uint32_t>, 3> streamLevel_{};
     int trackingMode_ = 0;   // 0 stop, 1 active, 2 eagle eye
     int trackingState_ = 0;  // 0 idle, 1 tracking, 2 lost
+    // The tracker let go because it got a mode or TRACK_MODE while tracking: points do nothing
+    // until a stop (bench 2026-12-22).
+    bool trackerStuck_ = false;
     float trackX_ = 0, trackY_ = 0, trackW_ = 0, trackH_ = 0;
     bool recording_ = false;
     int64_t recordingStartNs_ = 0;
@@ -196,6 +211,8 @@ class OrusSimulator {
     float zoomLevel_ = 1.0f;
     int zoomDirection_ = 0;
     float zoomTarget_ = 0; // level the lens travels to, 0 = none
+    float reportedZoom_ = 1; // level the last CAMERA_SETTINGS was sent for
+    int64_t zoomMovedNs_ = 0;
     // zoomFromElsewhere(), applied by the simulator thread: level (0 = none), ACK target.
     std::atomic<float> foreignZoom_{0};
     std::atomic<uint16_t> foreignTarget_{0};

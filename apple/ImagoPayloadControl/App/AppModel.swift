@@ -1,4 +1,5 @@
 import Observation
+import ImagoCore
 import SwiftUI
 import UIKit
 
@@ -110,6 +111,13 @@ final class AppModel {
     /// Camera and gimbal settings as the payload last reported them (param_id -> value).
     /// Filled when the settings screen asks; cleared on disconnect.
     var cameraValues: [String: UInt32] = [:]
+    /// Settings asked for three times without an answer (Settings, loadSettings).
+    var unansweredSettings: Set<String> = []
+    /// The settings page's last read brought no answer at all.
+    var settingsSilent = false
+    @ObservationIgnored var settingReads = SettingReads()
+    /// Auto Speed as just asked of the payload's web page, until it answers.
+    var autoSpeedAsked: Bool?
     /// What this session asked of the payload's own stream, which reports nothing back.
     var streamRequests = StreamRequests()
     /// The range finder's rate is read back a moment after it is set (AppModel+Settings).
@@ -386,6 +394,9 @@ final class AppModel {
         detectionEnabled = false
         detectionWatch.reset()
         cameraValues.removeAll()
+        unansweredSettings.removeAll()
+        settingsSilent = false
+        autoSpeedAsked = nil
         streamRequests = StreamRequests()
         rangeFinderReadBack?.cancel()
         rangeFinderReadBack = nil
@@ -576,6 +587,7 @@ final class AppModel {
             break
         case let .cameraParam(id, value):
             cameraValues[id] = value
+            settingReads.arrived(id)
         case let .foreignCommand(command, result, from):
             foreignCommandSeen(command: command, result: result, from: from)
         case let .zoomChangedExternally(change):
@@ -607,7 +619,8 @@ final class AppModel {
 
     private func finish(_ requestID: UInt32, result: Int32, fallback: String) {
         let label = pendingLabels.removeValue(forKey: requestID) ?? fallback
-        guard result != 0 else { return }
+        // Cancelled: a stop still unanswered when a new target replaced it.
+        guard result != 0, result != IMAGO_RESULT_CANCELLED else { return }
         Haptics.error()
         if result == -1 {
             show("\(label): no response from the payload", .error)

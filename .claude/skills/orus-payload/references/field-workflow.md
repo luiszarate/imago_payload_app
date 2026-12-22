@@ -13,8 +13,8 @@ MAVLink on UDP 14566, RTSP on 8554, web on 8000. Each flag models a measured beh
 | `--push IP:PORT` | Herelink forwarding (sends first) |
 | `--autopilot` | PX4-like autopilot + gimbal manager obeying only the primary controller |
 | `--heading N`, `--turn-rate N` | Vehicle heading / turning (yaw frames, `AimFrame`) |
-| `--rate-scale 0.25` | Auto Speed on (¼ of the rate) |
-| `--rate-delay 700` | Auto Speed off: late start and coast |
+| `--rate-scale 0.25` | Auto Speed on (¼ of the rate), software before v307.54 |
+| `--rate-delay 700` | Auto Speed off: late start and coast, software before v307.54 |
 | `--rate-floor 2` | Rates under 2°/s ignored |
 | `--angle-yaw-bias X` | Angle yaw lands X° off and `yaw_absolute = yaw − X` |
 | `--rate-reversed` | Inverted gimbal (head-tracking sign detection) |
@@ -25,7 +25,7 @@ MAVLink on UDP 14566, RTSP on 8554, web on 8000. Each flag models a measured beh
 | `--forward HOST:PORT` | A ground unit forwarding beside a direct link: everything also goes there, the autopilot's messages (`--autopilot`) only there. Pairs with `imago-cli --telemetry-port` |
 | `--no-isotherm` | IR core without gain/isotherm (our G1) |
 | `--web-port N`, `--media-rate KB` | Web server port, slow media link |
-| `--no-ack`, `--verbose` | No acks; detailed log |
+| `--no-ack`, `--no-read`, `--verbose` | No acks; settings reads unanswered, as through Herelink; detailed log |
 
 A new hardware behaviour → new sim flag, modelled on the measurement, before the core fix.
 
@@ -44,7 +44,7 @@ Commands (`help`; full table `kCommands` in `tools/imago-cli/main.cpp`): `rate`,
 `mode`, `proto <1|2|3>` (3 = PX4 manager), `fine <dps>`, `take`/`release`, `photo`, `rec`,
 `zoom`, `zoomto`, `zoomrange`, `zoomsweep`, `view`, `track`, `eagle`, `untrack`, `detect`,
 `lrf`, `bitrate <cam> <bps>`, `resolution <cam> <level>` (the payload's own stream: cam 1 EO,
-2 IR), `param <ID> <v>`, `get <ID>`, `ffc`, `ffcmode`, `web`, `iso`, `restart service|system`,
+2 IR), `param <ID> <v>`, `get <ID>`, `ffc`, `ffcmode`, `web`, `iso`, `autospeed`, `restart service|system`,
 `media`. Flags: `--sysid/--compid`, `--every N`, `--plain`, `--compact`.
 
 Never run it at the same time as an app on the same payload (shared 1/193). If you `take` the

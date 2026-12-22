@@ -267,7 +267,7 @@ software), `IMAGO_FFMPEG_LOG=1`.
 | Head tracking | `imago_head_track_config_init/configure/set_mode/recentre/pose/pose_quaternion`, `imago_head_track_angles_from_quaternion` | El gimbal sigue la cabeza del operador (visor VR); ver §8.2b |
 | Cámara | `imago_camera_set_mode/take_photo/set_recording/zoom/zoom_to/zoom_target/zoom_range/focus/autofocus/set_view/set_param/read_param`, `imago_zoom_levels` | `read_param` encola y espacia lecturas (40 ms) |
 | IR | `imago_ir_palette_name/palette_colors`, `imago_ir_ffc`, `imago_ir_set_ffc_mode`, `imago_ir_set_isotherm` | Ver §8.6 |
-| Tracking | `imago_tracker_set_function`, `imago_tracking_set_mode/start_at/point_at/stop` | Coordenadas normalizadas 0..1. El punto (`start_at`, `point_at`) se manda **una sola vez**, como la foto: un reenvío por acuse perdido llegaba con el gimbal ya girando hacia el objetivo, el mismo píxel caía en otro lugar y el tracker arrancaba de nuevo un poco al lado (2026-11-17). El modo (`ACTIVE`, `EAGLE_EYE`) sí se reenvía. `session: a point in the picture is sent once, even unanswered` |
+| Tracking | `imago_tracker_set_function`, `imago_tracking_set_mode/start_at/point_at/stop` | Coordenadas normalizadas 0..1. El punto (`start_at`, `point_at`) se manda **una sola vez**, como la foto: un reenvío por acuse perdido llegaba con el gimbal ya girando hacia el objetivo, el mismo píxel caía en otro lugar y el tracker arrancaba de nuevo un poco al lado (2026-11-17). El modo (`ACTIVE`, `EAGLE_EYE`) y `imago_tracker_set_function` (`TRACK_MODE`) también van una sola vez: el software v307.54 reinicia su tracker con cada uno, aunque repita el valor, y cada reenvío por acuse tardío soltaba el objetivo (2026-12-21). Solo `STOP` se reenvía. `start_at` manda el punto solo si el tracker ya sigue algo, y si no `STOP` + `ACTIVE` + punto, los tres una vez: en ese software `ACTIVE` suelta el objetivo y después los puntos no hacen nada hasta un `STOP` (banco 2026-12-22, `session: a new point keeps a live tracker, and revives one that let go`). Con `TRACK_MODE` 1 la cámara solo engancha un objeto detectado y con el tamaño de su recuadro. `session: a point in the picture is sent once, even unanswered`, `session: tracker mode and AI detection are sent once, even unanswered` |
 | Web | `imago_web_read_ir_settings/set_isotherm/restart/get_ir_settings`, `imago_web_isotherm_range_for` | Ver §8.5c. `imago_web_isotherm_range_for(umbral, rango)`: el rango de medición que pide un umbral (sobre `IMAGO_WEB_ISOTHERM_LOW_RANGE_MAX_C` = 150 °C, el alto; si no, el actual). Función pura (`web::isothermRangeFor`), probada en `test_orus.cpp` |
 | Media | `imago_media_get_state/refresh/set_active/get_files/get_flights/request_thumbnail/copy_thumbnail/download/cancel_downloads/delete/set_storage` | Ver §8.5d |
 | Otros | `imago_lrf_set_mode`, `imago_stream_set_bitrate/resolution`, `imago_stream_resolution_count/size` | El stream propio de la Orus L, por cámara (`imago_stream_camera`: 1 EO, 2 IR, según los ejemplos de Gremsy; *sin verificar*). El bitrate va de `IMAGO_STREAM_BITRATE_MIN` a `_MAX` (512 kb/s a 16 Mb/s) y la resolución es un nivel cuya medida da el core; fuera de rango no se envía nada y devuelven 0. El payload no reporta ninguno de los dos. Las cuatro apps eligen la cámara 1 o 2 (iOS, Android y escritorio mandaban la 0 hasta el 2026-11-18) |
@@ -696,6 +696,16 @@ espacio de referencia tanto del panel como del yaw de la cabeza.
   goes as setpoint flags…`, `the joystick never undoes a gimbal mode change` y `software before
   v307.54 gets GB_MODE once`; `orus-sim` simula el software nuevo (modo por flags, visible
   0.3 s después) y con `--gimbal-mode-param` el anterior.
+- *De quién toma el modo el gimbal*: el core lee `GB_FW_FLAG` con el modo de zoom y lo da en
+  `imago_state.gimbal_control_flags` (0 autopiloto, 1 computadora a bordo, 2 SBUS, -1 sin leer).
+  Con 0, por la ruta directa el gimbal obedece tasas pero no modos ni recentrado: `set_mode`
+  termina a los 2 s con resultado 2 en vez de esperar 6 s. Por el gimbal manager de PX4 sí
+  funcionan lock, follow y center (mapping no). El core no cambia ese ajuste: decide quién manda
+  el gimbal. En `orus-sim`, `setParam("GB_FW_FLAG", 0)`.
+- *Modo de zoom sin leer* (ruta reenviada): mientras la cámara no diga su modo, el nivel sale en
+  `C_V_ZM_CB_LV` y `C_V_ZM_SR_LV`; el del otro modo no mueve nada. El modo se deduce de
+  `CAMERA_SETTINGS.zoomLevel`, que es un porcentaje (`orus::zoomModeFromPercent`), nunca el factor.
+  `orus-sim` lo reproduce con `Options::answerReads = false`.
 - "Center" (`IMAGO_GIMBAL_MODE_RESET`) es el reset propio del payload en los tres protocolos:
   la Orus L ignora el ángulo 0/0 (el cuaternión identidad) por cualquier camino (pruebas del
   2026-10-27, `docs/pruebas/centrado-en-tierra.md`). Es un pulso: `NEUTRAL` en una orden y, a
@@ -775,6 +785,17 @@ espacio de referencia tanto del panel como del yaw de la cabeza.
   (`state_writer.cpp`, tras `gimbal_pan_near_limit`; `PayloadSnapshotTest` lo comprueba) y desktop
   de `GimbalStatus.autoSpeed`. Prueba: "the gimbal's Auto Speed
   from the payload's web page" (`orus-sim`: `WebServer::setAutoSpeed`).
+  iOS además lo cambia (`imago_web_set_auto_speed`): `AutoSpeedSection` en
+  `UI/PayloadSettingRows.swift` y `AppModel.setAutoSpeed`; el interruptor muestra lo pedido
+  (`autoSpeedAsked`) y se bloquea hasta que la página contesta. Prueba: "Auto Speed is saved on the
+  web page without touching its neighbours".
+- *Ajustes del payload en iOS* (`Core/CameraSettings.swift`, filas en `UI/PayloadSettingRows.swift`):
+  un ajuste es interruptor, menú o deslizador (`.range`, se escribe al soltar). `only(when:_:)` lo
+  muestra solo con ciertos valores de otro ajuste, según las exclusiones de la definición de la
+  cámara; `replaced(by:)` lo oculta si contesta el que lo sustituye (`GB_MODE` por `GB_FW_FLAG`).
+  `AppModel.loadSettings` lee tres veces: lo que falta se oculta si otros contestaron, o queda en
+  "No answer" con un aviso si no contestó ninguno (`settingsSilent`). Quedan fuera a propósito
+  `GB_BAUD` (puede cortar el autopiloto) y `C_V_FREEZE`. Pruebas: `CameraSettingsTests`.
 
 ### 8.2b Head tracking (el gimbal sigue la cabeza)
 
@@ -866,7 +887,12 @@ core verifica 1.5 s después de un "stop" o "punto" aceptado si el tracker obede
 si la caja quedó cerca del punto o si el gimbal giró 2° o más (con un punto lejano el gimbal
 trae el objetivo al centro antes de la verificación); prueba con `Options::centreTarget` del
 simulador. La detección IA se activa con `TRACK_MODE` = 1 y las cajas
-llegan por `V2_EXTENSION`.
+llegan por `V2_EXTENSION`. `TRACK_MODE` se manda una vez, porque reinicia el tracker;
+`Session::watchDetection()` comprueba por los paquetes de detección (llegan mientras está
+encendida, con cajas o sin ellas) que la cámara lo tomó, y si no lo repite cada 1.5 s hasta tres
+veces, nunca mientras sigue un objetivo ni después de darle otro (`Options::loseDetectionSets`).
+El stop que el core manda antes de un objetivo nuevo no da evento propio, y un stop reemplazado por
+un objetivo termina en `IMAGO_RESULT_CANCELLED`, que las apps no avisan.
 
 ### 8.5 Diagnóstico
 
@@ -898,13 +924,15 @@ formularios clásicos, sin autenticación ni API JSON (reporte del 2026-10-16 en
 - `Session`: un hilo propio (`imago-web`), una petición a la vez (el servidor de la cámara es
   el de desarrollo de Werkzeug), nunca en la ruta de control ni de video. API
   `imago_web_read_ir_settings`, `imago_web_set_isotherm` (guarda y relee),
+  `imago_web_set_auto_speed` (lee la página GIMBAL, manda sus cuatro campos cambiando solo Auto Speed
+  y relee; falla si la página no guardó el cambio),
   `imago_web_restart`, `imago_web_get_ir_settings`; cada una termina con
   `IMAGO_EVENT_WEB_RESULT`. Host: `imago_config.web_host` o la IP del payload; puerto
   `web_port` (0 = 8000).
 - orus-sim sirve una página propia con los mismos nombres de campo (`tools/orus-sim/web_server.*`,
   `--web-port`, 8000 por defecto); pruebas "the isotherm through the payload's web settings
-  page" y "web settings: form values". `imago-cli`: `web`, `iso <0|1> <C> [0|1]`, `restart
-  service|system`.
+  page" y "web settings: form values". `imago-cli`: `web`, `iso <0|1> <C> [0|1]`,
+  `autospeed <0|1>`, `restart service|system`.
 - iOS: `WebIsothermSection` en `UI/SettingsView.swift` y `WebIsotherm` / `readWebIsotherm` /
   `saveWebIsotherm` en `App/AppModel+Thermal.swift`. Sin botón de reinicio: activar la isoterma
   y cambiar el umbral se ve al guardar (prueba de campo 2026-10-19). `imago_web_restart` sigue
@@ -1035,8 +1063,10 @@ Visible mientras la vista es **IR** o **IR + EO**. Recorrido completo:
 | Escritorio | Lógica probada en `src/core/Thermal.{h,cpp}` (`tests/test_logic.cpp`), textos de avisos en `src/core/PayloadMessages.{h,cpp}`, QML `qml/Operator/ThermalBar.qml`, `TemperatureScale.qml`, `PaletteStrip.qml`, `IsothermPanel.qml` |
 
 **Isoterma.** Gremsy documenta la ganancia (`C_T_G`) y la isoterma (`C_T_ISO_*`,
-`C_T_RG<n>_*`) solo para su núcleo térmico F1. Si la cámara responde a la lectura de
-`C_T_ISO_M`, **ISO** abre `IsothermPanel` (banda). Si no (nuestra Orus L, núcleo G1), desde el
+`C_T_RG<n>_*`) solo para su núcleo térmico F1. El software v307.54 de nuestra Orus L responde
+`C_T_ISO_M` y `C_T_G`, pero tiene un solo umbral (`C_T_ISO_THR`) y rechaza las regiones: con él
+`imago_ir_set_isotherm` escribe el mínimo como umbral e ignora el máximo (el core lee
+`C_T_ISO_THR` al conectar). Por eso iOS mira `C_T_RG0_TMP`: si la cámara lo responde, **ISO** abre `IsothermPanel` (banda). Si no (nuestra Orus L, núcleo G1), desde el
 2026-11-19 la barra de iOS usa la isoterma de la página web: `updateThermal` la lee sola con
 `readWebIsotherm(automatic:)` (`WebRequest.autoRead`, cada 10 s mientras no responde, con el
 enlace arriba y la vista IR); un fallo, o un perfil sin IP (id 0), pone `webIsothermFailed`
@@ -1088,7 +1118,7 @@ Simulador de la Orus L: MAVLink en UDP 14566 y RTSP en 8554.
 | `--no-isotherm` | Núcleo IR sin ganancia ni isoterma |
 | `--web-port N` | Puerto del servidor web (ajustes y media), 8000 por defecto |
 | `--media-rate KB` | Limita las descargas de media a ese número de kB/s, como un enlace de datos |
-| `--no-ack`, `--verbose` | Sin acuses; registro detallado |
+| `--no-ack`, `--no-read`, `--verbose` | Sin acuses; sin respuesta a las lecturas de ajustes (como por el reenvío del Herelink); registro detallado |
 
 ### imago-cli
 
@@ -1103,7 +1133,7 @@ bajo ese piso salen como ángulos; 0 lo apaga), `take` / `release` (control
 primario del gimbal manager), `photo`, `rec`, `stop`, `zoom`, `zoomto`, `zoomrange`, `zoomsweep`, `view`, `track`, `eagle`,
 `untrack`, `detect`, `lrf`, `bitrate <cam> <bit/s>`, `resolution <cam> <nivel>` (el stream
 propio del payload: cam 1 EO, 2 IR), `param <ID> <valor>`, `get <ID>`, `ffc`, `ffcmode <0|1>`, `web`,
-`iso`, `restart`, `media` (ver §8.5d), `help`, `quit`
+`iso`, `autospeed <0|1>`, `restart`, `media` (ver §8.5d), `help`, `quit`
 (`--compact` graba el `--tlog` compacto; la IP por defecto es 192.168.144.240). `help` los lista
 con su uso; la lista completa es la tabla `kCommands` de `tools/imago-cli/main.cpp`. El estado incluye una línea `ir` (tipo de sensor, paleta con
 su nombre, zoom IR, modo FFC y temperaturas mín./media/máx.), el pan del gimbal, Auto Speed (`auto speed=on|off|-`, de `imago_state.gimbal_auto_speed`) y quién tiene

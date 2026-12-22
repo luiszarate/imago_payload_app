@@ -257,6 +257,10 @@ uint32_t imago_web_set_isotherm(imago_session* s, bool enabled, int32_t threshol
     return commanding(s, [&] { return s->impl.webSetIsotherm(enabled, threshold_c, measurement_range); }, 0u);
 }
 
+uint32_t imago_web_set_auto_speed(imago_session* s, bool on) {
+    return commanding(s, [&] { return s->impl.webSetAutoSpeed(on); }, 0u);
+}
+
 int32_t imago_web_isotherm_range_for(int32_t threshold_c, int32_t current_range) {
     return imago::web::isothermRangeFor(threshold_c, current_range);
 }

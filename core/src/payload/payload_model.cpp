@@ -47,6 +47,7 @@ PayloadModel::PayloadModel(int64_t linkTimeoutNs) : linkTimeoutNs_(linkTimeoutNs
     state_.view_source = -1;
     state_.camera_mode = -1;
     state_.eo_zoom_mode = IMAGO_ZOOM_MODE_UNKNOWN;
+    state_.gimbal_control_flags = -1;
     state_.image_count = -1;
     state_.ir_camera_type = -1;
     state_.ir_palette = -1;
@@ -236,8 +237,11 @@ void PayloadModel::handle(const mavlink_message_t& msg, int64_t nowNs,
     case MAVLINK_MSG_ID_PARAM_EXT_VALUE: {
         mavlink_param_ext_value_t m;
         mavlink_msg_param_ext_value_decode(&msg, &m);
-        handleCameraParam(fixedString(m.param_id, sizeof(m.param_id)),
-                          orus::paramExtUint(m.param_value));
+        const std::string id = fixedString(m.param_id, sizeof(m.param_id));
+        handleCameraParam(id, orus::paramExtUint(m.param_value));
+        // Only an answered read counts: where reads go unanswered, a mode changed elsewhere
+        // after an acknowledged change of ours would never be noticed.
+        zoomModeRead_ = zoomModeRead_ || id == orus::param::kZoomMode;
         break;
     }
     case MAVLINK_MSG_ID_PARAM_EXT_ACK: {
@@ -281,8 +285,13 @@ void PayloadModel::handle(const mavlink_message_t& msg, int64_t nowNs,
         mavlink_camera_settings_t m;
         mavlink_msg_camera_settings_decode(&msg, &m);
         state_.camera_mode = m.mode_id;
-        if (std::isfinite(m.zoomLevel) && m.zoomLevel > 0) {
-            state_.eo_zoom_level = m.zoomLevel;
+        // zoomLevel is a percentage of the mode's range, never the factor (DEBUG 0 has that):
+        // 10x reads 42 % combined and 80.6 % in super resolution (bench 2026-12-22). It is
+        // sent as the lens settles, so with the level it tells the mode when the camera's
+        // settings cannot be read (Herelink + PX4 forwarding).
+        if (const int32_t mode = orus::zoomModeFromPercent(state_.eo_zoom_level, m.zoomLevel);
+            !zoomModeRead_ && mode != IMAGO_ZOOM_MODE_UNKNOWN) {
+            state_.eo_zoom_mode = mode;
         }
         break;
     }
@@ -349,6 +358,10 @@ void PayloadModel::handle(const mavlink_message_t& msg, int64_t nowNs,
 void PayloadModel::handleCameraParam(const std::string& id, uint32_t value) {
     if (id == orus::param::kZoomMode) {
         state_.eo_zoom_mode = static_cast<int32_t>(value);
+    } else if (id == orus::param::kIsothermThreshold) {
+        isothermThreshold_ = true;
+    } else if (id == orus::param::kControlFlags) {
+        state_.gimbal_control_flags = static_cast<int32_t>(value);
     }
 }
 
@@ -404,8 +417,13 @@ void PayloadModel::handleDebugValue(uint32_t index, float value, int64_t nowNs) 
         break;
     case DataIndex::GimbalMode:
         // Only used until the gimbal reports its flags directly.
-        if (!state_.gimbal_valid && value >= 0 && value <= 4) {
+        if (state_.gimbal_valid) {
+            break;
+        }
+        if (value >= 0 && value <= 4) {
             state_.gimbal_mode = static_cast<imago_gimbal_mode>(static_cast<int>(value));
+        } else if (value == static_cast<float>(orus::kGimbalFlagMapping)) {
+            state_.gimbal_mode = IMAGO_GIMBAL_MODE_MAPPING; // software v307.54 (bench 2026-12-22)
         }
         break;
     case DataIndex::IrType:
@@ -511,6 +529,11 @@ void PayloadModel::forgetLink() {
     state_.link_up = false;
     state_.eo_zoom_level = 0; // unknown until the payload reports it again
     panKnown_ = false;        // the gimbal may turn unseen meanwhile
+    // Another payload, or other software, may answer next: these are read again.
+    zoomModeRead_ = false;
+    isothermThreshold_ = false;
+    state_.gimbal_control_flags = -1;
+    state_.tracking_state = IMAGO_TRACKING_IDLE;
 }
 
 void PayloadModel::snapshot(int64_t nowNs, imago_state& out) const {
@@ -623,6 +646,7 @@ void PayloadModel::snapshot(int64_t nowNs, imago_state& out) const {
     out.ir_camera_type = state_.ir_camera_type;
     out.ir_palette = state_.ir_palette;
     out.ir_ffc_mode = state_.ir_ffc_mode;
+    out.gimbal_control_flags = state_.gimbal_control_flags;
 
     // 0, 0 is what the payload sends without a GPS fix.
     const double lat = state_.target_lat_deg, lon = state_.target_lon_deg;
@@ -691,7 +715,17 @@ int32_t PayloadModel::cameraMode() const {
 
 bool PayloadModel::zoomModeKnown() const {
     std::lock_guard lock(mutex_);
-    return state_.eo_zoom_mode != IMAGO_ZOOM_MODE_UNKNOWN;
+    return zoomModeRead_;
+}
+
+bool PayloadModel::hasIsothermThreshold() const {
+    std::lock_guard lock(mutex_);
+    return isothermThreshold_;
+}
+
+int32_t PayloadModel::gimbalControlFlags() const {
+    std::lock_guard lock(mutex_);
+    return state_.gimbal_control_flags;
 }
 
 void PayloadModel::setCameraMode(int32_t mode) {
@@ -741,6 +775,11 @@ void PayloadModel::trackPan(int64_t nowNs) {
 int32_t PayloadModel::trackingState() const {
     std::lock_guard lock(mutex_);
     return state_.tracking_state;
+}
+
+int64_t PayloadModel::lastDetectionNs() const {
+    std::lock_guard lock(mutex_);
+    return lastDetectionNs_;
 }
 
 bool PayloadModel::trackingBoxCentre(int64_t nowNs, float& x, float& y) const {

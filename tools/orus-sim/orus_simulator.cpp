@@ -39,7 +39,26 @@ bool OrusSimulator::start(const Options& options, std::string* error) {
                {"C_V_DEFOG", 3},    {"C_V_DEFOG_LV", 1}, {"C_V_FLIP", 3},     {"C_V_EIS", 3},
                {"C_V_EIS_LV", 2},   {"C_V_NSREDUCT", 2}, {"C_V_FLREDUCT", 3}, {"C_V_ICR", 2},
                {"C_V_ICR_MAN", 3},  {"C_F_DEFOG", 0},    {"C_T_ZOOM", 0}};
-    if (options.isotherm) {
+    if (!options.gimbalModeByParam) {
+        params_.erase("GB_MODE"); // gone in v307.54, which adds these (values read 2026-12-22)
+        params_.insert({{"GB_FW_FLAG", 1}, // mode flags from whoever sends setpoints
+                        {"GB_SPD_P", 140}, {"GB_SPD_Y", 155}, {"GB_P_PANDRIFT", 0},
+                        {"C_V_AE", 0}, {"C_V_EXCOMP", 0}, {"C_V_GAINLIMIT", 4}, {"C_V_SP", 11},
+                        {"C_V_MinSP", 20}, {"C_V_IrP", 16}, {"C_V_GAIN", 13}, {"C_V_HS", 3},
+                        {"C_V_SPAVOID", 0}, {"C_V_WB", 0}, {"C_V_RGAIN", 128}, {"C_V_BGAIN", 128},
+                        {"C_V_FA", 0}, {"C_V_AF_SEN", 2}, {"C_V_VE", 3}, {"C_V_VE_BR", 3},
+                        {"C_V_VE_COMP", 2}, {"C_V_VE_COMP_LV", 0}, {"C_V_NSREDUCT2D", 0},
+                        {"C_V_NSREDUCT3D", 0}, {"C_V_ICR_THR", 128}, {"C_F_DEFOG_THR", 50},
+                        {"C_F_HSINK", 0}, {"C_F_HSINK_THR", 50}, {"C_T_IMG_MODE", 2},
+                        {"C_T_DIMMING_MODE", 2}, {"C_T_IMG_TONE", 0}, {"C_T_STRIATION", 0},
+                        {"C_T_OBSER_MODE", 1}, {"C_T_SPOT_M", 1}, {"C_T_SPOT_U", 0},
+                        {"C_T_SPOT_S", 16}, {"ADV_EO_IMG_ENH", 0}, {"ADV_EO_EIS", 0},
+                        {"ADV_DRIFT_COMP", 0}, {"ADV_IR_IMG_ENH", 0}, {"ADV_IR_EIS", 0},
+                        {"STORAGE_TYPE", 0}, {"C_V_REC", 0}});
+    }
+    if (options.isotherm && options.isothermThreshold) {
+        params_.insert({{"C_T_G", 0}, {"C_T_ISO_M", 0}, {"C_T_ISO_THR", 30}});
+    } else if (options.isotherm) {
         // F1 thermal core: gain and isotherm settings (all regions off).
         params_.insert({{"C_T_G", 0}, {"C_T_ISO_U", 1}, {"C_T_ISO_M", 0}});
         for (int region = 0; region < orus::kIsothermRegions; ++region) {
@@ -69,6 +88,11 @@ OrusSimulator::Received OrusSimulator::received() const {
 void OrusSimulator::clearReceived() {
     std::lock_guard lock(mutex_);
     received_ = Received{};
+}
+
+void OrusSimulator::setParam(const std::string& id, uint32_t value) {
+    std::lock_guard lock(mutex_);
+    params_[id] = value;
 }
 
 uint32_t OrusSimulator::param(const std::string& id) const {
@@ -170,24 +194,38 @@ void OrusSimulator::handle(const mavlink_message_t& msg, const net::Endpoint& fr
         std::memcpy(&value, set.param_value, sizeof(value));
         const std::string id = paramId(set.param_id);
         // Without the F1 core's settings the camera rejects them, as an unknown setting.
-        const bool known = (options_.isotherm ||
-                            (id.rfind("C_T_ISO", 0) != 0 && id.rfind("C_T_RG", 0) != 0 && id != "C_T_G")) &&
+        const bool region = id == "C_T_ISO_U" || id.rfind("C_T_RG", 0) == 0;
+        const bool isotherm = region || id.rfind("C_T_ISO", 0) == 0 || id == "C_T_G";
+        const bool known = (options_.isotherm || !isotherm) &&
+                           !(options_.isothermThreshold ? region : id == "C_T_ISO_THR") &&
                            (options_.gimbalModeByParam || id != "GB_MODE");
         {
             std::lock_guard lock(mutex_);
             received_.params.push_back(set);
+            if (id == "TRACK_MODE" && options_.loseDetectionSets > 0) {
+                --options_.loseDetectionSets;
+                break;
+            }
             if (known) {
                 params_[id] = value;
             }
         }
-        if (id == "C_V_ZM_CB_LV" || id == "C_V_ZM_SR_LV") {
-            // The lens travels to that entry of the level table over the next seconds (tick).
-            const auto levels = orus::zoomLevels(id == "C_V_ZM_SR_LV" ? IMAGO_ZOOM_MODE_SUPER_RESOLUTION
-                                                                      : IMAGO_ZOOM_MODE_COMBINED);
-            if (value < levels.size()) {
-                zoomTarget_ = std::min(levels[value], zoomMax());
+        if (id == "C_V_ZM_CB_LV" || id == "C_V_ZM_SR_LV" || id == "C_V_ZM_MODE") {
+            // The lens travels to the level stored for the current mode over the next seconds
+            // (tick). The other mode's level is accepted but does not set the zoom (bench
+            // 2026-12-22).
+            const bool super = param("C_V_ZM_MODE") == IMAGO_ZOOM_MODE_SUPER_RESOLUTION;
+            const auto levels = orus::zoomLevels(super ? IMAGO_ZOOM_MODE_SUPER_RESOLUTION
+                                                       : IMAGO_ZOOM_MODE_COMBINED);
+            const uint32_t index = param(super ? "C_V_ZM_SR_LV" : "C_V_ZM_CB_LV");
+            if (index < levels.size()) {
+                zoomTarget_ = levels[index];
                 zoomDirection_ = 0;
             }
+        }
+        if (id == "TRACK_MODE" && trackingState_ == 1) {
+            trackingState_ = 0; // even the value it has (bench 2026-12-22)
+            trackerStuck_ = true;
         }
         if (id == "GB_MODE" && known) {
             static constexpr uint16_t kFlags[] = {GIMBAL_DEVICE_FLAGS_RETRACT,
@@ -222,7 +260,7 @@ void OrusSimulator::handle(const mavlink_message_t& msg, const net::Endpoint& fr
         {
             std::lock_guard lock(mutex_);
             const auto it = params_.find(id);
-            if (it == params_.end()) {
+            if (it == params_.end() || !options_.answerReads) {
                 break;
             }
             value = it->second;
@@ -248,7 +286,13 @@ void OrusSimulator::handle(const mavlink_message_t& msg, const net::Endpoint& fr
             std::lock_guard lock(mutex_);
             received_.gimbal.emplace_back(nowNs, att);
         }
-        takeModeFlags(att.flags, nowNs);
+        if (param("GB_FW_FLAG") == orus::kControlFlagsAutopilot && !options_.gimbalModeByParam) {
+            // The autopilot owns the mode: a direct setpoint's flags are ignored, its rates and
+            // angles are not (bench 2026-12-22).
+            att.flags = 0;
+        } else {
+            takeModeFlags(att.flags, nowNs);
+        }
         if ((att.flags & GIMBAL_DEVICE_FLAGS_NEUTRAL) != 0 && !options_.gimbalModeByParam) {
             break; // centring: the reset moves it
         }
@@ -313,8 +357,9 @@ bool OrusSimulator::handleAutopilotMessage(const mavlink_message_t& msg, int64_t
             ++received_.managerSetpoints;
             received_.managerFlags.push_back(att.flags);
         }
-        // PX4 hands the flags on to the gimbal (unverified for the mode bits on an Orus L).
-        takeModeFlags(static_cast<uint16_t>(att.flags), nowNs);
+        // PX4 hands lock and neutral on to the gimbal and drops the mapping bit, which it does
+        // not know (bench 2026-12-22).
+        takeModeFlags(static_cast<uint16_t>(att.flags & ~uint32_t{orus::kGimbalFlagMapping}), nowNs);
         if ((att.flags & GIMBAL_MANAGER_FLAGS_NEUTRAL) != 0 && !options_.gimbalModeByParam) {
             return true;
         }
@@ -472,8 +517,17 @@ void OrusSimulator::handleCustom(const mavlink_command_long_t& cmd) {
         trackingMode_ = static_cast<int>(cmd.param4);
         if (trackingMode_ == 0) {
             trackingState_ = 0;
+            trackerStuck_ = false;
+        } else if (trackingState_ == 1) {
+            trackingState_ = 0;
+            trackerStuck_ = true;
+        } else if (trackingMode_ == IMAGO_TRACKING_EAGLE_EYE) {
+            trackerStuck_ = false; // measured: from a tracker that let go it works
         }
     } else if (group == 4 && function == 0 && sub == 1) {
+        if (trackerStuck_) {
+            return;
+        }
         if (trackingMode_ == 1) {
             trackingState_ = 1;
             trackW_ = cmd.param6;
@@ -654,6 +708,9 @@ float OrusSimulator::dataValue(uint8_t index) const {
     case DataIndex::ViewMode:
         return static_cast<float>(param("C_SOURCE"));
     case DataIndex::GimbalMode:
+        if (!options_.gimbalModeByParam && (gimbalFlags_ & orus::kGimbalFlagMapping) != 0) {
+            return static_cast<float>(orus::kGimbalFlagMapping); // as v307.54 (bench 2026-12-22)
+        }
         return static_cast<float>(orus::gimbalModeFromFlags(gimbalFlags_));
     case DataIndex::IrTempMax:
         return 48.2f;
@@ -720,6 +777,18 @@ void OrusSimulator::sendDetections() {
             b[11] = static_cast<uint8_t>(200 + i * 30);
         }
         mavlink_msg_v2_extension_encode_status(kSystem, c, &txStatus_, &m, &ext);
+    });
+}
+
+void OrusSimulator::sendCameraSettings() {
+    // Half a second after the lens settles, with the zoom as a percentage of the mode's range
+    // (bench 2026-12-22).
+    send(kCamera, [&](mavlink_message_t& m, uint8_t c) {
+        mavlink_camera_settings_t s{};
+        s.mode_id = CAMERA_MODE_IMAGE;
+        s.zoomLevel = orus::zoomPercentForLevel(static_cast<int32_t>(param("C_V_ZM_MODE")), zoomLevel_);
+        s.focusLevel = NAN;
+        mavlink_msg_camera_settings_encode_status(kSystem, c, &txStatus_, &m, &s);
     });
 }
 
@@ -824,7 +893,14 @@ void OrusSimulator::tick(int64_t nowNs) {
             yawDeg_ -= turned;
         }
         yawDeg_ = std::remainder(yawDeg_, 360.0f);
+        const float before = zoomLevel_;
         moveZoom(dt);
+        if (zoomLevel_ != before) {
+            zoomMovedNs_ = nowNs;
+        } else if (zoomLevel_ != reportedZoom_ && nowNs - zoomMovedNs_ >= kNsPerSec / 2) {
+            reportedZoom_ = zoomLevel_;
+            sendCameraSettings();
+        }
     }
     lastRateNs_ = nowNs;
     if (nowNs >= nextGimbalNs_) {

@@ -77,12 +77,16 @@ Each has a date and a log in `orus-l.md`. Do not undo the workaround without new
 | From software v307.54 takes its mode from the flags of **every** `GIMBAL_DEVICE_SET_ATTITUDE`; `GB_MODE` must not be used (command list v2.1.0) | Sends the mode as a zero-rate setpoint, holds it in every setpoint until the status shows it, never echoes `NEUTRAL`; `GB_MODE` once after 2 s for older software (`GimbalModeChange`) |
 | Ignores gimbal rates under ~2°/s | Fine aim: below the floor the joystick moves an angle setpoint at 30 Hz instead |
 | Takes the yaw of an angle setpoint in its own `yaw_absolute` frame (`MOUNT_ORIENTATION`), whatever the flags say | Adds `yaw_absolute − yaw`; in lock, `AimFrame` freezes that offset when aiming starts (it drifts with heading in flight) |
-| With web "Auto Speed" on, turns at ~¼ of the rate asked; off, starts ~0.6 s late and coasts ~0.7 s | Apps drop zoom compensation when Auto Speed is on; rate loops (head tracking RATE mode) are unstable, so head tracking uses angles |
+| With web "Auto Speed" on, turned at ~¼ of the rate asked; off, started late and coasted. **Both fixed in v307.54**: on divides the rate by the zoom, off is exact with no coast (2026-12-22) | Apps drop zoom compensation when Auto Speed is on; head tracking uses angles |
 | Rejects or ignores angles via `DO_MOUNT_CONTROL` | Fine aim and head tracking need protocol V2 or the PX4 manager (`NO_ANGLES` fault on V1) |
 | Range zoom (`SET_CAMERA_ZOOM` type 2) is not linear in x; zoom-to-level `USER_4` did not move it | Slider sends `C_V_ZM_CB_LV` / `C_V_ZM_SR_LV` indexes, paced one per 150 ms |
 | Sometimes accepts tracker stop/point and does nothing | Checks 1.5 s later and raises `IMAGO_EVENT_TRACKING_IGNORED` |
+| From software v307.54, lets go of its target on *active* or any `TRACK_MODE`, then ignores points until a stop (2026-12-22) | Live tracker: the point alone. Otherwise stop + active + point. All once |
+| In super resolution mode acks `C_V_ZM_CB_LV` without setting the zoom (2026-12-22) | Sends both level settings until the camera has said its mode; infers it from `CAMERA_SETTINGS.zoomLevel` (a percentage) |
+| With `GB_FW_FLAG` 0 ignores direct mode flags, not rates; PX4's manager works, except mapping (2026-12-22) | Refuses a direct mode after 2 s; never writes `GB_FW_FLAG` |
+| Answers setting reads by address (21/21) but not through Herelink + PX4 forwarding (0/17, 2026-12-22) | Nothing yet: the settings screen waits; use Payload IP |
 | Settings service can stop answering while everything else runs | Apps say "no response from the payload"; the remedy is `Restart_Service` on the web page |
-| Our unit has the **G1** thermal core: no `C_T_G`, no `C_T_ISO_*` over MAVLink | Palette names are G1's; ISO controls appear only if a `C_T_ISO_M` read is answered |
+| Our unit has the **G1** thermal core: no isotherm over MAVLink before v307.54, then one threshold (`C_T_ISO_THR`), no regions | Palette names are G1's; `imago_ir_set_isotherm` writes the threshold when the camera has it |
 | Reports gimbal yaw wrapped to ±180 though pan travel is ±320 | Core unwraps it into `gimbal_pan_deg` and warns near the stop |
 
 PX4's gimbal manager (when the app goes through the autopilot) keeps resending its last

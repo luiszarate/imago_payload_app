@@ -39,12 +39,18 @@ inline constexpr std::string_view kZoomMode = "C_V_ZM_MODE";
 inline constexpr std::string_view kIrGain = "C_T_G";
 inline constexpr std::string_view kIsothermUnit = "C_T_ISO_U"; // 0 Kelvin, 1 Celsius
 inline constexpr std::string_view kIsothermMode = "C_T_ISO_M"; // 0 off, 1 on
+// Software v307.54: one threshold in Celsius instead of the unit and the regions (2026-12-22).
+inline constexpr std::string_view kIsothermThreshold = "C_T_ISO_THR";
+// Who the gimbal takes its mode flags from ("Control Flags", new in software v307.54).
+inline constexpr std::string_view kControlFlags = "GB_FW_FLAG";
 } // namespace param
 
 // Isotherm regions 0..5 split the temperature axis: region n runs from the threshold of
 // region n-1 (C_T_RG<n-1>_TMP) to its own; region 0 starts at the camera's minimum and region 5
 // has no threshold. Each region has a colour mode (0 off: the palette shows through, 2 linear
 // RGB) and a colour at each end of its band.
+constexpr uint32_t kControlFlagsAutopilot = 0; // GB_FW_FLAG; 1 onboard computer, 2 SBUS
+
 constexpr int kIsothermRegions = 6;
 constexpr uint32_t kIsothermColourOff = 0;
 constexpr uint32_t kIsothermColourLinear = 2;
@@ -70,6 +76,12 @@ float zoomMaxForMode(int32_t mode);
 // (1, 2, 4, ..., 22, 25x). An unknown mode uses the combined table.
 std::span<const float> zoomLevels(int32_t mode);
 std::string_view zoomLevelParam(int32_t mode);
+// CAMERA_SETTINGS.zoomLevel is a percentage of the current mode's own range, so with the level
+// it tells the mode apart (2x: 16.9 % combined, 32.4 % super resolution; bench 2026-12-22).
+float zoomPercentForLevel(int32_t mode, float level);
+// The mode in which `level` reads as `percent`, IMAGO_ZOOM_MODE_UNKNOWN when they do not tell
+// (near 1x both modes read 0 %).
+int32_t zoomModeFromPercent(float level, float percent);
 // Index of the level nearest to `level` on a log scale (each step weighs the same).
 size_t nearestZoomIndex(std::span<const float> levels, float level);
 

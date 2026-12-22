@@ -119,6 +119,10 @@ targets:
       - path: ImagoPayloadControl/Core/TileStore.swift
       - path: ImagoPayloadControl/Core/DetectionWatch.swift
       - path: ImagoPayloadControl/Core/ConnectionProfile.swift
+      - path: ImagoPayloadControl/Core/CameraSettings.swift
+      - path: ImagoPayloadControl/Core/IRPalette.swift
+    dependencies:
+      - package: ImagoCore # the palette names in CameraSettings
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: aero.imago.payloadcontrol.tests

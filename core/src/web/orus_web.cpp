@@ -123,6 +123,28 @@ std::map<std::string, std::string> formValues(const std::string& html) {
     return values;
 }
 
+namespace {
+
+std::string formEncoded(const std::string& text) {
+    static constexpr char kHex[] = "0123456789ABCDEF";
+    std::string out;
+    for (const char c : text) {
+        const auto byte = static_cast<unsigned char>(c);
+        const bool plain = (byte >= '0' && byte <= '9') || (byte >= 'A' && byte <= 'Z') ||
+                           (byte >= 'a' && byte <= 'z') || byte == '-' || byte == '_' || byte == '.';
+        if (plain) {
+            out += c;
+        } else {
+            out += '%';
+            out += kHex[byte >> 4];
+            out += kHex[byte & 0x0F];
+        }
+    }
+    return out;
+}
+
+} // namespace
+
 int isothermRangeFor(int thresholdC, int currentRange) {
     if (thresholdC > IMAGO_WEB_ISOTHERM_LOW_RANGE_MAX_C) {
         return 1;
@@ -135,6 +157,16 @@ std::string isothermForm(bool enabled, int thresholdC, int measurementRange) {
     return "IsoTherms_Status=" + std::to_string(enabled ? 1 : 0) +
            "&Threshold=" + std::to_string(thresholdC) +
            "&Measurement_Range=" + std::to_string(measurementRange == 1 ? 1 : 0) + "&submit=Apply";
+}
+
+std::string gimbalForm(const std::map<std::string, std::string>& page, bool autoSpeed) {
+    std::string body = std::string("Auto_Speed=") + (autoSpeed ? "1" : "0");
+    for (const char* name : {"Motors_Power", "Angle_Ctrl_Mode", "Gimbal_Baudrate"}) {
+        if (const auto field = page.find(name); field != page.end()) {
+            body += std::string("&") + name + "=" + formEncoded(field->second);
+        }
+    }
+    return body + "&submit=Apply";
 }
 
 std::string restartForm(bool fullReboot) {

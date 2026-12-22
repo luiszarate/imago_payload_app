@@ -25,6 +25,10 @@ std::string isothermForm(bool enabled, int thresholdC, int measurementRange);
 // finer). Out-of-range inputs come back clamped to 0..1.
 int isothermRangeFor(int thresholdC, int currentRange);
 
+// Body of the "Gimbal Control" Apply with Auto Speed changed and the page's other fields (motor
+// power, angle mode, baud rate) as `page` (formValues) has them: the page posts them together.
+std::string gimbalForm(const std::map<std::string, std::string>& page, bool autoSpeed);
+
 // Body that restarts the payload's VIO service (fullReboot false) or the whole system.
 std::string restartForm(bool fullReboot);
 

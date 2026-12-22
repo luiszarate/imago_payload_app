@@ -1,7 +1,7 @@
 // orus-sim: stand-in for a Gremsy Orus L during development.
 //
 //   orus-sim [--port 14566] [--rtsp-port 8554] [--video clip.h264] [--fps 30]
-//            [--push 127.0.0.1:14550] [--forward 127.0.0.1:14550] [--no-ack] [--heading 30] [--rate-scale 0.25] [--rate-reversed]
+//            [--push 127.0.0.1:14550] [--forward 127.0.0.1:14550] [--no-ack] [--no-read] [--heading 30] [--rate-scale 0.25] [--rate-reversed]
 //            [--rate-floor 2] [--rate-delay 700] [--angle-yaw-bias 2] [--turn-rate 6] [--autopilot]
 //            [--radio 72,100]
 //            [--lag 800] [--lag-every 20] [--lag-catch-up] [--burst 3] [--udp-hold 4000]
@@ -109,6 +109,8 @@ int main(int argc, char** argv) {
             mediaRate = std::stoi(next());
         } else if (arg == "--no-ack") {
             sim.acknowledgeCommands = false;
+        } else if (arg == "--no-read") {
+            sim.answerReads = false; // settings can be written but not read (Herelink forwarding)
         } else if (arg == "--verbose") {
             sim.verbose = rtsp.verbose = true;
         } else {

@@ -9,6 +9,8 @@
 #include <cstring>
 #include <ctime>
 #include <map>
+#include <utility>
+#include <vector>
 
 namespace imago::sim {
 
@@ -102,6 +104,38 @@ void WebServer::stop() {
 WebServer::Isotherm WebServer::isotherm() const {
     std::lock_guard lock(mutex_);
     return isotherm_;
+}
+
+void WebServer::setGimbalField(const std::string& name, const std::string& value) {
+    std::lock_guard lock(mutex_);
+    gimbal_[name] = value;
+}
+
+std::string WebServer::gimbalField(const std::string& name) const {
+    std::lock_guard lock(mutex_);
+    const auto field = gimbal_.find(name);
+    return field == gimbal_.end() ? "" : field->second;
+}
+
+// The form as our Orus L writes it (logs/web-gimbal.html, 2026-11-09; again 2026-12-22).
+std::string WebServer::gimbalPage() const {
+    std::lock_guard lock(mutex_);
+    const auto select = [this](const char* name, const std::vector<std::pair<const char*, const char*>>& options) {
+        std::string html = std::string("<select data-dirty=\"false\" name=\"") + name + "\" id=\"" + name + "\" >\n";
+        for (const auto& [value, label] : options) {
+            html += std::string("<option value=\"") + value + "\" " +
+                    (gimbal_.at(name) == value ? "selected" : "") + ">" + label + "</option>\n";
+        }
+        return html + "</select>\n";
+    };
+    return "<html><body><form method=\"post\" id=\"setupForm\">\n" +
+           select("Auto_Speed", {{"1", "Enable"}, {"0", "Disable"}}) +
+           "<input data-dirty=\"false\" type=\"text\" name=\"Motors_Power\" id=\"Motors_Power\" required\n"
+           "value=\"" + gimbal_.at("Motors_Power") + "\">\n" +
+           select("Angle_Ctrl_Mode", {{"0", "Shortest"}, {"1", "Direct"}}) +
+           select("Gimbal_Baudrate", {{"115200", "115200"}, {"230400", "230400"},
+                                      {"460800", "460800"}, {"921600", "921600"}}) +
+           "<input type=\"button\" name=\"submit\" value=\"Apply\"></form></body></html>";
 }
 
 std::string WebServer::page() const {
@@ -314,16 +348,22 @@ void WebServer::serve(const net::TcpSocket& socket) {
         response = redirect(web::kMediaListPath);
     } else if (requestLine.rfind("GET /setup-gimbal ", 0) == 0) {
         ++gimbalReads_;
-        // The select as firmware 3.0.5 writes it (logs/web-gimbal.html, 2026-11-09).
-        const bool on = autoSpeed_.load();
-        const std::string html =
-            std::string("<html><body><form method=\"post\" id=\"setupForm\">"
-                        "<select name=\"Auto_Speed\" id=\"Auto_Speed\">\n"
-                        "<option value=\"1\" ") + (on ? "selected" : "") + ">Enable</option>\n"
-            "<option value=\"0\" " + (on ? "" : "selected") + ">Disable</option>\n"
-            "</select></form></body></html>";
-        response = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: " +
-                   std::to_string(html.size()) + "\r\nConnection: close\r\n\r\n" + html;
+        response = htmlPage(gimbalPage());
+    } else if (requestLine.rfind("POST /setup-gimbal ", 0) == 0) {
+        // Every field of the form, or nothing: what the real page does with a part of it is not
+        // known, so the core must never send one.
+        const auto fields = parseForm(body);
+        std::lock_guard lock(mutex_);
+        const bool whole = std::all_of(gimbal_.begin(), gimbal_.end(), [&](const auto& field) {
+            return fields.count(field.first) != 0;
+        });
+        if (whole && keepsGimbalForm_.load()) {
+            for (auto& [name, value] : gimbal_) {
+                value = fields.at(name);
+            }
+        }
+        response = whole ? redirect("/setup-gimbal")
+                         : "HTTP/1.1 400 BAD REQUEST\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
     } else if (requestLine.rfind("GET /setup-ir-camera ", 0) == 0) {
         const std::string html = page();
         response = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: " +

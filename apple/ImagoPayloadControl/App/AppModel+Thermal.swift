@@ -40,15 +40,16 @@ extension AppModel {
         cameraValues["C_T_ZOOM"].map { Int($0) + 1 } ?? thermal.zoom
     }
 
-    /// The camera answered a read of its isotherm switch (Gremsy's F1 thermal core has it).
-    var isothermSupported: Bool { cameraValues["C_T_ISO_M"] != nil }
+    /// The camera answered a read of its isotherm band (Gremsy's F1 thermal core has it). Not
+    /// of the switch alone: software v307.54 has C_T_ISO_M with one threshold and no band
+    /// (2026-12-22), which is what the web page's controls already show.
+    var isothermSupported: Bool { cameraValues["C_T_RG0_TMP"] != nil }
     var isothermOn: Bool { cameraValues["C_T_ISO_M"] == 1 }
 
     /// The band the temperature scale outlines: the camera's own isotherm, or the web page's
     /// threshold and everything warmer.
     var scaleIsothermBand: ClosedRange<Int>? {
-        if isothermOn { return isothermBand }
-        if isothermSupported { return nil }
+        if isothermSupported { return isothermOn ? isothermBand : nil }
         guard let web = webIsotherm, web.enabled else { return nil }
         return web.thresholdC...max(web.thresholdC + 1, WebIsotherm.thresholdLimits.upperBound)
     }
@@ -172,7 +173,7 @@ struct WebIsotherm: Equatable {
 
 enum WebRequest {
     /// autoRead: the thermal bar's own read, quiet but for one notice per connection.
-    case read, autoRead, save, restartService
+    case read, autoRead, save, restartService, autoSpeed
 }
 
 extension AppModel {
@@ -197,7 +198,8 @@ extension AppModel {
         startWebRequest(session.restartPayloadService(), .restartService)
     }
 
-    private func startWebRequest(_ id: UInt32, _ kind: WebRequest) {
+    @discardableResult
+    func startWebRequest(_ id: UInt32, _ kind: WebRequest) -> Bool {
         guard id != 0 else {
             if kind == .autoRead {
                 webIsothermFailed = true
@@ -205,16 +207,17 @@ extension AppModel {
             } else {
                 show("The payload's web page needs the payload IP in the connection profile", .error)
             }
-            return
+            return false
         }
         webRequests[id] = kind
         webBusy = true
+        return true
     }
 
     func webRequestEnded(_ id: UInt32, status: UInt32, result: Int32, error: String) {
         guard let kind = webRequests.removeValue(forKey: id) else { return }
         webBusy = !webRequests.isEmpty
-        if result == IMAGO_RESULT_ACCEPTED, kind != .restartService, let session {
+        if result == IMAGO_RESULT_ACCEPTED, kind != .restartService, kind != .autoSpeed, let session {
             let s = session.webIRSettings()
             if s.valid {
                 webIsotherm = WebIsotherm(enabled: s.isotherm_enabled, thresholdC: Int(s.isotherm_threshold_c),
@@ -231,6 +234,9 @@ extension AppModel {
         switch (kind, result) {
         case (.save, IMAGO_RESULT_ACCEPTED):
             show("Isotherm saved", .info)
+        case (.autoSpeed, IMAGO_RESULT_ACCEPTED):
+            show(autoSpeedAsked == true ? "Auto Speed on" : "Auto Speed off", .info)
+            autoSpeedAsked = nil
         case (.restartService, IMAGO_RESULT_ACCEPTED), (.restartService, IMAGO_RESULT_TIMEOUT):
             // The service may go down before the page answers.
             show("Camera service restarting. Video and control come back by themselves.", .info)
@@ -238,7 +244,8 @@ extension AppModel {
             break
         default:
             Haptics.error()
-            let what = kind == .save ? "Saving" : (kind == .restartService ? "Restarting" : "Reading")
+            autoSpeedAsked = kind == .autoSpeed ? nil : autoSpeedAsked
+            let what = kind == .save || kind == .autoSpeed ? "Saving" : (kind == .restartService ? "Restarting" : "Reading")
             show("\(what) the payload's web settings failed: \(error.isEmpty ? "code \(status)" : error)", .error)
         }
     }

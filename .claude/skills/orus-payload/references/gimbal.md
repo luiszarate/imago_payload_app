@@ -33,10 +33,12 @@ this app holds it, otherwise to the gimbal directly.
 - **Floor:** rates under ~2°/s are ignored (0.25..1.5°/s did nothing in 5-9 s, both axes,
   zoom 1x and 10x). 2 and 3°/s are followed accurately. Zoom does not change the gimbal.
 - **Pulsing under the floor does not work** (PWM, sigma-delta: 20-138 % of the target, jerky).
-- **Auto Speed** (web GIMBAL page): on → ~¼ of the rate asked (pitch 26 %, pan 16 %); off →
-  the rate asked, but starts ~0.5-0.7 s late and coasts ~0.7 s after the stop. The core reads
-  it every 30 s into `imago_state.gimbal_auto_speed` (−1 unread); apps then feed zoom 1x to
-  the joystick shaper and disable zoom compensation in Settings.
+- **Auto Speed** (web GIMBAL page). Software v307.54 (2026-12-22): on → the rate asked divided by
+  the zoom; off → the rate asked, no coast. Before: on → ~¼ of the rate (pitch 26 %, pan 16 %);
+  off → starts ~0.5-0.7 s late and coasts ~0.7 s. The core reads it every 30 s into
+  `imago_state.gimbal_auto_speed` (−1 unread) and sets it with `imago_web_set_auto_speed`; apps
+  then feed zoom 1x to the joystick shaper and disable zoom compensation in Settings.
+- **`GB_SPD_Y` / `GB_SPD_P`** (v307.54) cap the rate: ±40°/s asked, 10 turned with the limit at 10.
 - Joystick shaping lives in each app's `GimbalInputShaper` (same JSON fields everywhere):
   speed, curve, deadzone, `zoomCompensation` (rate × zoom^−k, default 0.5).
 
@@ -146,7 +148,7 @@ device. PX4 needs `MNT_MODE_IN` / `MNT_MODE_OUT` = gimbal protocol v2.
 
 ## Bench reproduction (`orus-sim`)
 
-`--rate-scale 0.25` (Auto Speed on), `--rate-delay 700` (Auto Speed off coast),
+`--rate-scale 0.25` and `--rate-delay 700` (Auto Speed on / off before v307.54),
 `--rate-floor 2`, `--angle-yaw-bias -18` (yaw_absolute offset), `--rate-reversed`,
 `--turn-rate N` (vehicle turning, for `AimFrame`), `--heading N`, `--autopilot` (PX4-like
 manager that obeys only the primary controller).

@@ -586,6 +586,30 @@ TEST_CASE("payload model: pan follows the yaw across +-180 and corrects a wrong 
     }
 }
 
+TEST_CASE("the zoom percentage and the level together tell the zoom mode") {
+    // Pairs measured on our Orus L (bench 2026-12-22).
+    constexpr auto combined = IMAGO_ZOOM_MODE_COMBINED;
+    constexpr auto super = IMAGO_ZOOM_MODE_SUPER_RESOLUTION;
+    CHECK(orus::zoomModeFromPercent(2, 16.9f) == combined);
+    CHECK(orus::zoomModeFromPercent(4, 29.2f) == combined);
+    CHECK(orus::zoomModeFromPercent(10, 42.0f) == combined);
+    CHECK(orus::zoomModeFromPercent(25, 52.1f) == combined);
+    CHECK(orus::zoomModeFromPercent(50, 78.2f) == combined);
+    CHECK(orus::zoomModeFromPercent(2, 32.4f) == super);
+    CHECK(orus::zoomModeFromPercent(6, 67.7f) == super);
+    CHECK(orus::zoomModeFromPercent(10, 80.6f) == super);
+    CHECK(orus::zoomModeFromPercent(25, 100) == super);
+    // At 1x both read 0 %; a percentage taken while the lens moved fits neither.
+    CHECK(orus::zoomModeFromPercent(1, 0) == IMAGO_ZOOM_MODE_UNKNOWN);
+    CHECK(orus::zoomModeFromPercent(10, 2.9f) == IMAGO_ZOOM_MODE_UNKNOWN);
+    CHECK(orus::zoomModeFromPercent(NAN, NAN) == IMAGO_ZOOM_MODE_UNKNOWN);
+    for (const auto mode : {combined, super}) {
+        for (const float level : {2.0f, 6.0f, 14.0f, 25.0f}) {
+            CHECK(orus::zoomModeFromPercent(level, orus::zoomPercentForLevel(mode, level)) == mode);
+        }
+    }
+}
+
 TEST_CASE("zoom range follows the camera's zoom mode") {
     CHECK(orus::zoomMaxForMode(IMAGO_ZOOM_MODE_COMBINED) == 300.0f);
     CHECK(orus::zoomMaxForMode(IMAGO_ZOOM_MODE_SUPER_RESOLUTION) == 25.0f);
@@ -670,6 +694,9 @@ TEST_CASE("web settings: form values from the payload's page, broken markup and 
     CHECK(v.at("Distance") == "50");
     CHECK(v.count("submit") == 0); // the button is not a setting
 
+    CHECK(web::gimbalForm({{"Auto_Speed", "0"}, {"Motors_Power", "85"}, {"Angle_Ctrl_Mode", "1"},
+                           {"Gimbal_Baudrate", "a b&c"}, {"other", "x"}}, true) ==
+          "Auto_Speed=1&Motors_Power=85&Angle_Ctrl_Mode=1&Gimbal_Baudrate=a%20b%26c&submit=Apply");
     CHECK(web::isothermForm(true, 35, 0) == "IsoTherms_Status=1&Threshold=35&Measurement_Range=0&submit=Apply");
     // A threshold over 150 °C needs the high range; under it the current range stays.
     CHECK(web::isothermRangeFor(20, 0) == 0);

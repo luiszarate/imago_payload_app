@@ -518,6 +518,14 @@ typedef struct imago_state {
        How long a picture stays damaged, or still with the view buffer, after lost packets. */
     float video_keyframe_interval_ms;
 
+    /* Who the gimbal takes its mode from: the camera setting GB_FW_FLAG of payload software
+       v307.54 and later. 0 the autopilot, 1 an onboard computer, 2 SBUS; -1 not read (older
+       software, or a forwarded link, where the camera's settings go unanswered). With 0 the
+       gimbal obeys this app's rates and angles sent to it directly but ignores its modes and
+       recentre: imago_gimbal_set_mode then ends in a PARAM_RESULT with result 2 after 2 s.
+       Through the autopilot's gimbal manager, lock, follow and recentre work. */
+    int32_t gimbal_control_flags;
+
     /* Head tracking (imago_head_track_*) */
     int32_t head_track_mode;         /* imago_head_track_mode */
     bool head_track_pose_fresh;      /* a pose arrived within pose_timeout_ms */
@@ -542,7 +550,8 @@ typedef struct imago_state {
     float head_track_scale;
     bool head_track_held;            /* imago_head_track_hold: the clutch is holding the gimbal */
     /* "Auto Speed" on the payload's web GIMBAL page (/setup-gimbal): -1 not read yet, 0 off,
-       1 on. With it on, the Orus L turned at about a quarter of the rate asked (2026-10-27/28).
+       1 on. With it on, software v307.54 divides the rate asked by the zoom (bench 2026-12-22);
+       older software turned at about a quarter of it (2026-10-27/28).
        Read on its own when the link comes up and every 30 s, like a browser. */
     int32_t gimbal_auto_speed;
 } imago_state;
@@ -785,6 +794,8 @@ int imago_camera_read_param(imago_session* session, const char* param_id);
 /* Selects what the payload's tracker does: object tracking or AI detection. */
 uint32_t imago_tracker_set_function(imago_session* session, imago_tracker_function function);
 
+/* Any mode but stop makes a tracker that follows a target let go of it (payload software
+   v307.54, even the mode it is in), and so does imago_tracker_set_function. */
 uint32_t imago_tracking_set_mode(imago_session* session, imago_tracking_mode mode);
 
 /* Activates the tracker and locks onto the object at the normalized point (x, y) with a box of
@@ -833,7 +844,9 @@ uint32_t imago_ir_set_ffc_mode(imago_session* session, bool automatic);
    whether to offer it. Enabling sends the whole band as settings: Celsius, region 1 from
    low_c to high_c in linear colour, the other regions off, then the isotherm on; a band above
    IMAGO_IR_GAIN_HIGH_MAX_C also switches the camera to low gain. Disabling only turns the
-   isotherm off. Returns the request ID of the C_T_ISO_M setting, sent last; the others
+   isotherm off. Payload software v307.54 on our Orus L has one threshold instead of the
+   regions (C_T_ISO_THR; it answers C_T_ISO_M, but no C_T_RG0_TMP): everything warmer than
+   low_c is coloured and high_c is ignored. Returns the request ID of the C_T_ISO_M setting, sent last; the others
    report their own PARAM_RESULT. 0 if the band is invalid (low >= high). */
 uint32_t imago_ir_set_isotherm(imago_session* session, bool enabled, float low_c, float high_c);
 
@@ -859,6 +872,10 @@ uint32_t imago_web_read_ir_settings(imago_session* session);
    once (field test 2026-10-19). threshold_c 0..550; 0 if out of range. */
 uint32_t imago_web_set_isotherm(imago_session* session, bool enabled, int32_t threshold_c,
                                 int32_t measurement_range);
+/* Turns the gimbal's "Auto Speed" (web GIMBAL page) on or off: the payload then slows the gimbal
+   as the zoom grows, by itself. Applied at once (bench 2026-12-22); the page's other fields are
+   posted back as read. The new value is in imago_state.gimbal_auto_speed when the event comes. */
+uint32_t imago_web_set_auto_speed(imago_session* session, bool on);
 /* The top of the low measurement range (0: -20..150 C). */
 #define IMAGO_WEB_ISOTHERM_LOW_RANGE_MAX_C 150
 /* The measurement range to save with a threshold: 1 (-20..550 C) when the threshold is over
